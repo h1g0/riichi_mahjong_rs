@@ -1537,11 +1537,7 @@ fn is_cheap_distant_call(
             suits_used[tile_type / 9] = true;
         }
     }
-    if suits_used.iter().filter(|&&u| u).count() <= 1 {
-        return false;
-    }
-
-    true
+    suits_used.iter().filter(|&&u| u).count() > 1
 }
 
 /// Builds the hand and melds after a pon; `None` when the hand lacks
