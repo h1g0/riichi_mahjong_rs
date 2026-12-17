@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::protocol::{AvailableCall, ClientAction, ServerEvent};
 
 use super::evaluator;
-use super::heuristics;
+use super::heuristics::{self, HeuristicGroup};
 use super::state::CpuGameState;
 
 /// CPU skill level.
@@ -108,6 +108,9 @@ pub struct CpuConfig {
     /// Normally true; false restores the pre-heuristics behaviour for
     /// A/B comparison in simulations.
     pub heuristics_enabled: bool,
+    /// Bit mask of [`HeuristicGroup`]s switched off on their own
+    /// (see [`CpuConfig::without_group`]).
+    disabled_groups: u64,
 }
 
 impl CpuConfig {
@@ -118,6 +121,7 @@ impl CpuConfig {
             personality,
             params,
             heuristics_enabled: true,
+            disabled_groups: 0,
         }
     }
 
@@ -126,6 +130,23 @@ impl CpuConfig {
         self.heuristics_enabled = false;
         self
     }
+
+    /// Returns a copy with one heuristic group switched off, for measuring
+    /// what that group contributes. The other groups stay as they were.
+    pub fn without_group(mut self, group: HeuristicGroup) -> Self {
+        self.disabled_groups |= group_bit(group);
+        self
+    }
+
+    /// Whether `group` applies: heuristics are enabled and the group has not
+    /// been switched off with [`CpuConfig::without_group`].
+    pub fn uses(&self, group: HeuristicGroup) -> bool {
+        self.heuristics_enabled && self.disabled_groups & group_bit(group) == 0
+    }
+}
+
+fn group_bit(group: HeuristicGroup) -> u64 {
+    1 << group as u32
 }
 
 /// Shuffles CPU configs (i.e. their seat order) in place.
@@ -343,8 +364,8 @@ impl CpuClient {
 
     /// Picks the riichi declaration discard.
     ///
-    /// With heuristics on, maximizes the wait count and breaks ties on
-    /// safety; with heuristics off, safety alone decides.
+    /// With [`HeuristicGroup::RiichiTileWaits`] active, maximizes the wait
+    /// count and breaks ties on safety; otherwise safety alone decides.
     ///
     /// Returns `Some(Some(tile))` for a hand discard, `Some(None)` for
     /// tsumogiri, and `None` when no discard preserves tenpai.
@@ -367,7 +388,7 @@ impl CpuClient {
             let shanten = calc_shanten_number(&hand);
 
             if shanten.is_ready() {
-                let waits = if self.config.heuristics_enabled {
+                let waits = if self.config.uses(HeuristicGroup::RiichiTileWaits) {
                     heuristics::remaining_wait_count(&remaining, &melds, &visible)
                 } else {
                     0
@@ -470,7 +491,9 @@ impl CpuClient {
 
                 // Legacy behaviour with heuristics off: only Strong checks
                 // that the kan preserves tenpai.
-                if !self.config.heuristics_enabled && self.config.level == CpuLevel::Strong {
+                if !self.config.uses(HeuristicGroup::KanControl)
+                    && self.config.level == CpuLevel::Strong
+                {
                     let remaining: Vec<Tile> = all_tiles
                         .iter()
                         .filter(|t| t.get() != tile_type as u32)
@@ -514,7 +537,7 @@ impl CpuClient {
         // Threats: riichi players, plus (with heuristics) opponents with
         // three or more melds, who are very likely tenpai (#180).
         let riichi_count = self.state.player_riichi.iter().filter(|&&r| r).count();
-        let threat_count = if self.config.heuristics_enabled {
+        let threat_count = if self.config.uses(HeuristicGroup::ThreatMelds) {
             let my_idx = CpuGameState::wind_to_index(self.state.my_seat_wind);
             let melded_threats = (0..4)
                 .filter(|&i| {
@@ -531,7 +554,10 @@ impl CpuClient {
         // Fold far-from-tenpai hands late in the round (#183, weak and
         // up): with few draws left, a 2+ shanten hand never pushes,
         // regardless of threats or value.
-        if self.config.heuristics_enabled && self.state.remaining_tiles <= 12 && shanten >= 2 {
+        if self.config.uses(HeuristicGroup::EndgameFold)
+            && self.state.remaining_tiles <= 12
+            && shanten >= 2
+        {
             return false;
         }
 
@@ -580,7 +606,7 @@ impl CpuClient {
     /// otherwise declare the draw. Without heuristics only HighValue
     /// continues.
     fn decide_nine_terminals(&self) -> ClientAction {
-        if self.config.heuristics_enabled {
+        if self.config.uses(HeuristicGroup::Kokushi) {
             let mut counts = [0u8; 34];
             for t in &self.state.my_hand {
                 counts[t.get() as usize] += 1;

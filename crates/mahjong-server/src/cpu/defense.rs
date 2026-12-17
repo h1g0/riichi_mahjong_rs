@@ -7,6 +7,7 @@
 use mahjong_core::tile::{Tile, TileType, Wind, dora_indicator_to_dora_in};
 
 use super::client::{CpuConfig, CpuLevel, is_yakuhai};
+use super::heuristics::HeuristicGroup;
 use super::state::CpuGameState;
 
 /// The 13 Thirteen Orphans tile kinds (terminals and honours).
@@ -50,7 +51,7 @@ pub struct Threat {
 /// behaviour).
 pub fn evaluate_safety(tile: Tile, state: &CpuGameState, config: &CpuConfig) -> f64 {
     let my_idx = CpuGameState::wind_to_index(state.my_seat_wind);
-    let strict = config.heuristics_enabled && config.level >= CpuLevel::Normal;
+    let strict = config.uses(HeuristicGroup::ReadingDetail) && config.level >= CpuLevel::Normal;
 
     let mut min_safety = 1.0f64;
 
@@ -99,7 +100,7 @@ pub(crate) fn assess_threat(
         });
     }
 
-    if !config.heuristics_enabled {
+    if !config.uses(HeuristicGroup::ThreatMelds) {
         return None;
     }
 

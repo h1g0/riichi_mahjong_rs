@@ -10,7 +10,10 @@
 //! - CPU configs rotate seats between games to cancel out seat advantage;
 //!   stats are aggregated per config, not per seat.
 //! - Mixing in a `CpuConfig::without_heuristics()` CPU enables A/B
-//!   comparison of the heuristics at the same table.
+//!   comparison of the heuristics at the same table, and a
+//!   `CpuConfig::without_group()` CPU measures a single heuristic group.
+//! - [`count_decision_changes`] replays every decision with each heuristic
+//!   group switched off, to see how often a group actually decides anything.
 //!
 //! Example:
 //! ```sh
@@ -22,6 +25,8 @@ use std::fmt;
 use mahjong_core::hand_info::hand_analyzer::calc_shanten_number;
 
 use crate::cpu::client::{CpuClient, CpuConfig, CpuLevel, CpuPersonality};
+use crate::cpu::heuristics::HeuristicGroup;
+use crate::protocol::{ClientAction, ServerEvent};
 use crate::round::{RoundResult, TurnPhase};
 use crate::table::{self, GameSettings, Table};
 
@@ -84,6 +89,11 @@ pub struct CpuStats {
     pub placements: [u32; 4],
     /// Sum of final scores, for averaging
     pub total_final_score: i64,
+    /// Points gained on tsumo and ron wins, honba and riichi deposits
+    /// included
+    pub win_points: i64,
+    /// Points lost on deal-ins (zero or negative)
+    pub deal_in_points: i64,
 }
 
 impl CpuStats {
@@ -192,6 +202,93 @@ fn derive_wall_seed(base_seed: u64, game: u64, round_serial: u64) -> u64 {
 
 /// Runs the simulation.
 pub fn run_simulation(config: &SimulationConfig) -> Result<SimulationStats, String> {
+    run_games(config, &mut ())
+}
+
+/// How often switching off each heuristic group changes a CPU decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionChanges {
+    /// Events the CPUs answered with an action
+    pub decisions: u64,
+    /// Per group, in the order requested, how many of those actions the CPU
+    /// would not have taken with the group switched off
+    pub changed: Vec<u64>,
+}
+
+/// Plays the simulation and, at every CPU decision, also asks a copy of
+/// that CPU with one group switched off what it would do.
+///
+/// The game itself follows the real CPUs, so the copies never influence
+/// it: the counts say how often a group decides something, not what it is
+/// worth. A group already off in a CPU's config never changes anything.
+pub fn count_decision_changes(
+    config: &SimulationConfig,
+    groups: &[HeuristicGroup],
+) -> Result<DecisionChanges, String> {
+    let mut probe = DecisionProbe {
+        groups,
+        alternatives: Vec::with_capacity(groups.len()),
+        changes: DecisionChanges {
+            decisions: 0,
+            changed: vec![0; groups.len()],
+        },
+    };
+    run_games(config, &mut probe)?;
+    Ok(probe.changes)
+}
+
+/// Watches each event a CPU handles during a simulated game.
+trait EventObserver {
+    /// Called before `cpu` handles `event`.
+    fn before(&mut self, cpu: &CpuClient, event: &ServerEvent);
+    /// Called with the action `cpu` answered that event with.
+    fn after(&mut self, action: Option<&ClientAction>);
+}
+
+/// Plain simulations watch nothing.
+impl EventObserver for () {
+    fn before(&mut self, _: &CpuClient, _: &ServerEvent) {}
+    fn after(&mut self, _: Option<&ClientAction>) {}
+}
+
+/// Observer behind [`count_decision_changes`].
+struct DecisionProbe<'a> {
+    groups: &'a [HeuristicGroup],
+    /// What each group-less copy answered the current event with
+    alternatives: Vec<Option<ClientAction>>,
+    changes: DecisionChanges,
+}
+
+impl EventObserver for DecisionProbe<'_> {
+    fn before(&mut self, cpu: &CpuClient, event: &ServerEvent) {
+        self.alternatives.clear();
+        for &group in self.groups {
+            let mut copy = CpuClient {
+                config: cpu.config.clone().without_group(group),
+                state: cpu.state.clone(),
+            };
+            self.alternatives.push(copy.handle_event(event));
+        }
+    }
+
+    fn after(&mut self, action: Option<&ClientAction>) {
+        let Some(action) = action else {
+            return;
+        };
+        self.changes.decisions += 1;
+        for (changed, alternative) in self.changes.changed.iter_mut().zip(&self.alternatives) {
+            if alternative.as_ref() != Some(action) {
+                *changed += 1;
+            }
+        }
+    }
+}
+
+/// Plays every game of `config`, showing each CPU event to `observer`.
+fn run_games<O: EventObserver>(
+    config: &SimulationConfig,
+    observer: &mut O,
+) -> Result<SimulationStats, String> {
     let mut stats = SimulationStats {
         per_cpu: std::array::from_fn(|i| CpuStats {
             label: config_label(&config.cpu_configs[i]),
@@ -232,7 +329,7 @@ pub fn run_simulation(config: &SimulationConfig) -> Result<SimulationStats, Stri
             round_serial += 1;
 
             table.start_round_with_seed(seed);
-            play_round(&mut table, &mut cpus)
+            play_round(&mut table, &mut cpus, observer)
                 .map_err(|e| format!("game {game}, round {round_serial}: {e}"))?;
 
             collect_round_stats(&table, &config_for_seat, &mut stats)?;
@@ -256,11 +353,15 @@ pub fn run_simulation(config: &SimulationConfig) -> Result<SimulationStats, Stri
 }
 
 /// Plays one hand to completion.
-fn play_round(table: &mut Table, cpus: &mut [CpuClient; 4]) -> Result<(), String> {
+fn play_round<O: EventObserver>(
+    table: &mut Table,
+    cpus: &mut [CpuClient; 4],
+    observer: &mut O,
+) -> Result<(), String> {
     // Recent rejected actions, kept for stall diagnostics.
     let mut rejected_log: Vec<String> = Vec::new();
 
-    process_events(table, cpus, &mut rejected_log);
+    process_events(table, cpus, &mut rejected_log, observer);
 
     for _ in 0..MAX_STEPS_PER_ROUND {
         let phase = {
@@ -280,7 +381,7 @@ fn play_round(table: &mut Table, cpus: &mut [CpuClient; 4]) -> Result<(), String
                 .do_draw();
         }
 
-        process_events(table, cpus, &mut rejected_log);
+        process_events(table, cpus, &mut rejected_log, observer);
     }
 
     let detail = table
@@ -309,7 +410,12 @@ fn play_round(table: &mut Table, cpus: &mut [CpuClient; 4]) -> Result<(), String
 /// empty. Rejected actions go into `rejected_log` for diagnostics only:
 /// rejections can be legitimate (e.g. losing a call race), so they are
 /// not errors.
-fn process_events(table: &mut Table, cpus: &mut [CpuClient; 4], rejected_log: &mut Vec<String>) {
+fn process_events<O: EventObserver>(
+    table: &mut Table,
+    cpus: &mut [CpuClient; 4],
+    rejected_log: &mut Vec<String>,
+    observer: &mut O,
+) {
     loop {
         let events = table.drain_events();
         if events.is_empty() {
@@ -318,7 +424,10 @@ fn process_events(table: &mut Table, cpus: &mut [CpuClient; 4], rejected_log: &m
 
         let mut actions = Vec::new();
         for (player_idx, event) in &events {
-            if let Some(action) = cpus[*player_idx].handle_event(event) {
+            observer.before(&cpus[*player_idx], event);
+            let action = cpus[*player_idx].handle_event(event);
+            observer.after(action.as_ref());
+            if let Some(action) = action {
                 if let Some((_, queued)) = actions
                     .iter_mut()
                     .find(|(queued_player, _)| queued_player == player_idx)
@@ -355,15 +464,25 @@ fn collect_round_stats(
         .current_round()
         .ok_or_else(|| "round missing during stats collection".to_string())?;
 
+    // The table still holds the scores from the start of the hand.
+    let scores = round.get_scores();
+    let gained = |seat: usize| i64::from(scores[seat] - table.scores[seat]);
+
     match &round.result {
         Some(RoundResult::Tsumo { winner, .. }) => {
-            stats.per_cpu[config_for_seat[*winner]].tsumo_wins += 1;
+            let cpu_stats = &mut stats.per_cpu[config_for_seat[*winner]];
+            cpu_stats.tsumo_wins += 1;
+            cpu_stats.win_points += gained(*winner);
         }
         Some(RoundResult::Ron { winners, loser, .. }) => {
             for winner in winners {
-                stats.per_cpu[config_for_seat[*winner]].ron_wins += 1;
+                let cpu_stats = &mut stats.per_cpu[config_for_seat[*winner]];
+                cpu_stats.ron_wins += 1;
+                cpu_stats.win_points += gained(*winner);
             }
-            stats.per_cpu[config_for_seat[*loser]].deal_ins += 1;
+            let cpu_stats = &mut stats.per_cpu[config_for_seat[*loser]];
+            cpu_stats.deal_ins += 1;
+            cpu_stats.deal_in_points += gained(*loser);
         }
         Some(RoundResult::NagashiMangan { winners }) => {
             for winner in winners {
@@ -422,6 +541,64 @@ mod tests {
             game_settings: GameSettings::sanma_default(),
             ..fast_config(games, base_seed)
         }
+    }
+
+    #[test]
+    fn test_win_and_deal_in_points_follow_their_counts() {
+        let stats = run_simulation(&fast_config(2, 42)).expect("simulation should complete");
+        for cpu in &stats.per_cpu {
+            assert!(cpu.win_points >= 0, "{}: negative win points", cpu.label);
+            if cpu.total_wins() == 0 {
+                assert_eq!(cpu.win_points, 0, "{}: points without a win", cpu.label);
+            }
+            if cpu.deal_ins == 0 {
+                assert_eq!(
+                    cpu.deal_in_points, 0,
+                    "{}: loss without a deal-in",
+                    cpu.label
+                );
+            } else {
+                assert!(
+                    cpu.deal_in_points < 0,
+                    "{}: a deal-in cost nothing",
+                    cpu.label
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_decision_changes_count_groups_that_decide_something() {
+        let config = fast_config(1, 11);
+        let changes =
+            count_decision_changes(&config, HeuristicGroup::ALL).expect("probe should complete");
+        assert!(changes.decisions > 0);
+        assert_eq!(changes.changed.len(), HeuristicGroup::ALL.len());
+        assert!(changes.changed.iter().all(|&c| c <= changes.decisions));
+        assert!(
+            changes.changed.iter().any(|&c| c > 0),
+            "weak CPUs with heuristics should change at least one decision"
+        );
+        assert_eq!(
+            count_decision_changes(&config, HeuristicGroup::ALL).expect("probe should complete"),
+            changes,
+            "decision changes differ for the same seed"
+        );
+    }
+
+    #[test]
+    fn test_decision_changes_are_zero_without_heuristics() {
+        // A group that is already off cannot change a decision.
+        let config = SimulationConfig {
+            cpu_configs: std::array::from_fn(|_| {
+                CpuConfig::new(CpuLevel::Weak, CpuPersonality::Balanced).without_heuristics()
+            }),
+            ..fast_config(1, 11)
+        };
+        let changes =
+            count_decision_changes(&config, HeuristicGroup::ALL).expect("probe should complete");
+        assert!(changes.decisions > 0);
+        assert_eq!(changes.changed, vec![0; HeuristicGroup::ALL.len()]);
     }
 
     #[test]

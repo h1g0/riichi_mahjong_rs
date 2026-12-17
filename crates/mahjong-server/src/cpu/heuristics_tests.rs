@@ -21,11 +21,13 @@ fn make_candidate(tile_type: u32) -> DiscardCandidate {
 fn fixed_bonus_heuristic(
     name: &'static str,
     min_level: CpuLevel,
+    group: HeuristicGroup,
     apply: fn(&DiscardContext, &DiscardCandidate) -> f64,
 ) -> DiscardHeuristic {
     DiscardHeuristic {
         name,
         min_level,
+        group,
         apply,
     }
 }
@@ -49,9 +51,24 @@ fn test_registry_returns_zero_when_disabled() {
 #[test]
 fn test_level_gating() {
     let heuristics = [
-        fixed_bonus_heuristic("weak-rule", CpuLevel::Weak, |_, _| 1.0),
-        fixed_bonus_heuristic("normal-rule", CpuLevel::Normal, |_, _| 10.0),
-        fixed_bonus_heuristic("strong-rule", CpuLevel::Strong, |_, _| 100.0),
+        fixed_bonus_heuristic(
+            "weak-rule",
+            CpuLevel::Weak,
+            HeuristicGroup::IsolatedFirst,
+            |_, _| 1.0,
+        ),
+        fixed_bonus_heuristic(
+            "normal-rule",
+            CpuLevel::Normal,
+            HeuristicGroup::FiveBlock,
+            |_, _| 10.0,
+        ),
+        fixed_bonus_heuristic(
+            "strong-rule",
+            CpuLevel::Strong,
+            HeuristicGroup::ExcessPairs,
+            |_, _| 100.0,
+        ),
     ];
     let state = CpuGameState::new();
     let candidate = make_candidate(Tile::M1);
@@ -93,6 +110,7 @@ fn test_heuristics_disabled_config_returns_zero() {
     let heuristics = [fixed_bonus_heuristic(
         "weak-rule",
         CpuLevel::Weak,
+        HeuristicGroup::IsolatedFirst,
         |_, _| 1.0,
     )];
     let state = CpuGameState::new();
@@ -104,6 +122,60 @@ fn test_heuristics_disabled_config_returns_zero() {
     };
     let candidate = make_candidate(Tile::M1);
     assert_eq!(discard_adjustment_with(&heuristics, &ctx, &candidate), 0.0);
+}
+
+// --- Switching off one heuristic group ---
+
+#[test]
+fn test_without_group_switches_off_only_that_group() {
+    let full = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    for &off in HeuristicGroup::ALL {
+        let ablated = full.clone().without_group(off);
+        for &group in HeuristicGroup::ALL {
+            assert!(full.uses(group), "{group:?} is off in the full CPU");
+            assert_eq!(
+                ablated.uses(group),
+                group != off,
+                "switching off {off:?} changed {group:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_without_heuristics_switches_off_every_group() {
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced).without_heuristics();
+    for &group in HeuristicGroup::ALL {
+        assert!(!config.uses(group), "{group:?} still applies");
+    }
+}
+
+#[test]
+fn test_switched_off_group_is_skipped_in_discard_adjustment() {
+    let heuristics = [
+        fixed_bonus_heuristic(
+            "dora-rule",
+            CpuLevel::Weak,
+            HeuristicGroup::ProtectDora,
+            |_, _| 1.0,
+        ),
+        fixed_bonus_heuristic(
+            "pair-rule",
+            CpuLevel::Weak,
+            HeuristicGroup::SolePair,
+            |_, _| 10.0,
+        ),
+    ];
+    let state = CpuGameState::new();
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .without_group(HeuristicGroup::SolePair);
+    let ctx = DiscardContext {
+        state: &state,
+        config: &config,
+        attacking: true,
+    };
+    let candidate = make_candidate(Tile::M1);
+    assert_eq!(discard_adjustment_with(&heuristics, &ctx, &candidate), 1.0);
 }
 
 // --- Discard heuristics ---
@@ -572,7 +644,7 @@ fn test_preferred_form_normal_under_four_pairs() {
         Tile::P9,
         Tile::S9,
     ]);
-    assert_eq!(preferred_form(&state), Form::Normal);
+    assert_eq!(preferred_form(&state, true), Form::Normal);
 }
 
 #[test]
@@ -594,7 +666,7 @@ fn test_preferred_form_seven_pairs_with_stiff_pairs() {
         Tile::P5,
         Tile::S9,
     ]);
-    assert_eq!(preferred_form(&state), Form::SevenPairs);
+    assert_eq!(preferred_form(&state, true), Form::SevenPairs);
 }
 
 #[test]
@@ -616,7 +688,7 @@ fn test_preferred_form_normal_with_flexible_pairs() {
         Tile::S8,
         Tile::Z3,
     ]);
-    assert_eq!(preferred_form(&state), Form::Normal);
+    assert_eq!(preferred_form(&state, true), Form::Normal);
 }
 
 #[test]
@@ -636,7 +708,7 @@ fn test_preferred_form_normal_with_melds() {
         Tile::S5,
     ]);
     state.player_melds[0] = vec![pon_meld(Tile::S9)];
-    assert_eq!(preferred_form(&state), Form::Normal);
+    assert_eq!(preferred_form(&state, true), Form::Normal);
 }
 
 #[test]
@@ -719,7 +791,7 @@ fn test_route_lock_follows_seven_pairs_route() {
     state.my_drawn = Some(Tile::new(Tile::M2));
     let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
     let ctx = attack_ctx(&state, &config);
-    assert_eq!(preferred_form(&state), Form::SevenPairs);
+    assert_eq!(preferred_form(&state, true), Form::SevenPairs);
 
     // Breaking a pair keeps the overall shanten (standard stays 2)
     // but drifts from seven pairs: penalty.
@@ -812,18 +884,30 @@ fn test_cheap_distant_call_detection() {
         Tile::S4,
         Tile::M7,
     ]);
-    assert!(is_cheap_distant_call(&state, &hand, &melds, false));
+    assert!(is_cheap_distant_call(&state, &hand, &melds, false, true));
 
     // The dealer is exempt.
     let mut dealer_state = CpuGameState::new();
     dealer_state.my_seat_wind = Wind::East;
-    assert!(!is_cheap_distant_call(&dealer_state, &hand, &melds, false));
+    assert!(!is_cheap_distant_call(
+        &dealer_state,
+        &hand,
+        &melds,
+        false,
+        true
+    ));
 
     // Dora counts as a value element.
     let mut dora_state = CpuGameState::new();
     dora_state.my_seat_wind = Wind::South;
     dora_state.dora_indicators = vec![Tile::new(Tile::M1)]; // dora M2 is in hand
-    assert!(!is_cheap_distant_call(&dora_state, &hand, &melds, false));
+    assert!(!is_cheap_distant_call(
+        &dora_state,
+        &hand,
+        &melds,
+        false,
+        true
+    ));
 
     // A value-honour pair counts as a value element.
     let hand_with_yakuhai = tiles(&[
@@ -842,7 +926,8 @@ fn test_cheap_distant_call_detection() {
         &state,
         &hand_with_yakuhai,
         &melds,
-        false
+        false,
+        true
     ));
 }
 
@@ -865,7 +950,7 @@ fn test_cheap_distant_call_requires_two_shanten() {
         Tile::M6,
         Tile::M7,
     ]);
-    assert!(!is_cheap_distant_call(&state, &hand, &melds, false));
+    assert!(!is_cheap_distant_call(&state, &hand, &melds, false, true));
 }
 
 // --- Thirteen Orphans route (#158 #159 #160 #161) ---
@@ -887,7 +972,7 @@ fn test_preferred_form_kokushi_with_ten_kinds() {
     // #160: 10+ orphan kinds make Thirteen Orphans the main route.
     let mut state = CpuGameState::new();
     state.my_hand = orphan_hand(10);
-    assert_eq!(preferred_form(&state), Form::ThirteenOrphans);
+    assert_eq!(preferred_form(&state, true), Form::ThirteenOrphans);
 }
 
 #[test]
@@ -895,7 +980,7 @@ fn test_preferred_form_kokushi_nine_kinds_when_closer() {
     // #158: 9 kinds qualify when clearly closer than the other forms.
     let mut state = CpuGameState::new();
     state.my_hand = orphan_hand(9);
-    assert_eq!(preferred_form(&state), Form::ThirteenOrphans);
+    assert_eq!(preferred_form(&state, true), Form::ThirteenOrphans);
 }
 
 #[test]
@@ -912,7 +997,7 @@ fn test_preferred_form_normal_with_seven_kinds_and_decent_hand() {
         Tile::P6,
     ]));
     state.my_hand = hand;
-    assert_eq!(preferred_form(&state), Form::Normal);
+    assert_eq!(preferred_form(&state, true), Form::Normal);
 }
 
 #[test]
@@ -921,7 +1006,7 @@ fn test_kokushi_route_abandoned_when_missing_type_dead() {
     let mut state = CpuGameState::new();
     state.my_hand = orphan_hand(10); // holds no Z5/Z6/Z7
     state.all_discards[1] = vec![Tile::new(Tile::Z5); 4];
-    assert_eq!(preferred_form(&state), Form::Normal);
+    assert_eq!(preferred_form(&state, true), Form::Normal);
 }
 
 #[test]
@@ -939,11 +1024,11 @@ fn test_kokushi_route_abandoned_when_needed_tiles_thin_late() {
     state.all_discards[2] = vec![Tile::new(Tile::Z6)];
 
     // Turn 1 is too early to abandon.
-    assert_eq!(preferred_form(&state), Form::ThirteenOrphans);
+    assert_eq!(preferred_form(&state, true), Form::ThirteenOrphans);
 
     // From turn 7 the chase is abandoned.
     state.all_discards[0] = vec![Tile::new(Tile::P5); 6];
-    assert_eq!(preferred_form(&state), Form::Normal);
+    assert_eq!(preferred_form(&state, true), Form::Normal);
 }
 
 #[test]
@@ -986,11 +1071,11 @@ fn test_preferred_form_kokushi_seven_kinds_when_far_behind() {
 
     // Flat scores: no chase (the orphans are farther than standard).
     state.scores = [25000; 4];
-    assert_ne!(preferred_form(&state), Form::ThirteenOrphans);
+    assert_ne!(preferred_form(&state, true), Form::ThirteenOrphans);
 
     // A distant last place chases.
     state.scores = [5000, 45000, 25000, 25000];
-    assert_eq!(preferred_form(&state), Form::ThirteenOrphans);
+    assert_eq!(preferred_form(&state, true), Form::ThirteenOrphans);
 }
 
 // --- Push/fold (#178) and mawashi (#179) ---
@@ -1261,11 +1346,11 @@ fn test_cheap_call_allowed_when_final_round_speed_matters() {
         Tile::M7,
     ]);
     // Normally cheap-and-distant, but the final-hand margin allows it.
-    assert!(!is_cheap_distant_call(&state, &hand, &melds, false));
+    assert!(!is_cheap_distant_call(&state, &hand, &melds, false, true));
 
     // Outside the final hand it is suppressed.
     state.round_number = 1;
-    assert!(is_cheap_distant_call(&state, &hand, &melds, false));
+    assert!(is_cheap_distant_call(&state, &hand, &melds, false, true));
 }
 
 #[test]
@@ -1291,11 +1376,11 @@ fn test_cheap_call_suppressed_when_mangan_needed() {
         Tile::M6,
         Tile::M7,
     ]);
-    assert!(is_cheap_distant_call(&state, &hand, &melds, false));
+    assert!(is_cheap_distant_call(&state, &hand, &melds, false, true));
 
     // With flat scores a 1-shanten call is not suppressed.
     state.round_number = 1;
-    assert!(!is_cheap_distant_call(&state, &hand, &melds, false));
+    assert!(!is_cheap_distant_call(&state, &hand, &melds, false, true));
 }
 
 #[test]
@@ -1318,9 +1403,9 @@ fn test_cheap_call_allowed_with_large_stakes() {
         Tile::M7,
     ]);
     // Strong considers the stakes: allowed.
-    assert!(!is_cheap_distant_call(&state, &hand, &melds, true));
+    assert!(!is_cheap_distant_call(&state, &hand, &melds, true, true));
     // Normal ignores them: still suppressed.
-    assert!(is_cheap_distant_call(&state, &hand, &melds, false));
+    assert!(is_cheap_distant_call(&state, &hand, &melds, false, true));
 }
 
 #[test]
@@ -1796,6 +1881,14 @@ fn test_judge_pon_forbids_yakuless_call() {
         config: &config,
     };
     assert_eq!(judge_pon(&ctx, Tile::new(Tile::M9)), CallJudgement::Forbid);
+
+    // With the #162 group switched off, nothing forbids the call.
+    let config = config.without_group(HeuristicGroup::NoYakuCall);
+    let ctx = CallContext {
+        state: &state,
+        config: &config,
+    };
+    assert_eq!(judge_pon(&ctx, Tile::new(Tile::M9)), CallJudgement::Neutral);
 }
 
 #[test]
@@ -2093,6 +2186,7 @@ fn test_heuristic_can_reference_candidate_and_context() {
     let heuristics = [fixed_bonus_heuristic(
         "honour-in-defense",
         CpuLevel::Weak,
+        HeuristicGroup::Betaori,
         |ctx, c| {
             if !ctx.attacking && c.tile.get() >= 27 {
                 50.0
