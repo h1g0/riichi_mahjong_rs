@@ -149,6 +149,26 @@ after a heuristics change and comparing win rates, deal-in rates, and average
 placement works as a regression check. Quote the before/after numbers in the
 pull request.
 
+To see what one heuristic contributes, play the full CPU against a copy with
+that heuristic switched off. Heuristics are grouped by `HeuristicGroup` in
+`crates/mahjong-server/src/cpu/heuristics.rs`, and
+`CpuConfig::without_group` switches off one group:
+
+```sh
+cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 NoYakuCall Tegawari
+```
+
+The arguments are the number of game pairs, the seed, the number of threads,
+and the groups to measure (`all` switches off every heuristic). Each pair plays
+the same walls twice with the seats swapped, so the luck of the draw cancels
+out; even so, effects of a few hundredths of a placement need thousands of
+pairs. A second example counts how often each group changes a decision at all,
+which tells a heuristic that never fires from one that fires but does not help:
+
+```sh
+cargo run -p mahjong-server --release --example heuristic_probe -- 200 11 8
+```
+
 ### mjai tooling
 
 The CPU opponent can be run as an [mjai](https://mjai.app) bot, and games can be

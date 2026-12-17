@@ -93,12 +93,10 @@ pub(super) fn draw_dora_panel(
         theme::TEXT_DIM,
     );
 
-    let revealed = state.dora_indicators.len();
     let selected_tile_type = state.selected_tile_type();
     for i in 0..5 {
         let x = tiles_x + i as f32 * (dora_w + 1.0);
-        if i < revealed {
-            let tile = &state.dora_indicators[i];
+        if let Some(tile) = state.dora_indicators.get(i) {
             draw_tile_sprite(
                 tile_textures.for_tile(tile),
                 x,

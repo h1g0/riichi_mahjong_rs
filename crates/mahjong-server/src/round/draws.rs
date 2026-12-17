@@ -20,8 +20,8 @@ impl Round {
         let mut tenpai_players = Vec::new();
         let mut noten_players = Vec::new();
 
-        for i in 0..self.player_count {
-            if scoring::is_ready(&self.players[i]) {
+        for (i, player) in self.players.iter().enumerate().take(self.player_count) {
+            if scoring::is_ready(player) {
                 tenpai_players.push(i);
             } else {
                 noten_players.push(i);

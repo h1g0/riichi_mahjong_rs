@@ -43,14 +43,19 @@ impl Round {
         if has_any_calls {
             self.phase = TurnPhase::WaitForCalls;
 
-            for i in 0..self.player_count {
-                if !call_state.available_calls[i].is_empty() {
+            for (i, calls) in call_state
+                .available_calls
+                .iter()
+                .enumerate()
+                .take(self.player_count)
+            {
+                if !calls.is_empty() {
                     self.events.push((
                         i,
                         ServerEvent::CallAvailable {
                             tile: discarded,
                             discarder: discarder_wind,
-                            calls: call_state.available_calls[i].clone(),
+                            calls: calls.clone(),
                         },
                     ));
                 }

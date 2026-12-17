@@ -179,14 +179,15 @@ high-value / defensive), and it plays through the protocol like anyone else.
 | [`client.rs`](../crates/mahjong-server/src/cpu/client.rs) | The seat itself: takes `ServerEvent`s, returns `ClientAction`s. `CpuConfig`, `CpuLevel`, `CpuPersonality` live here. |
 | [`state.rs`](../crates/mahjong-server/src/cpu/state.rs) | `CpuGameState`, rebuilt from the event stream. It holds only what a human at that seat would know — this is the crate's honesty guarantee. |
 | [`evaluator.rs`](../crates/mahjong-server/src/cpu/evaluator.rs) | For each possible discard: resulting shanten, tile acceptance, and estimated hand value. |
-| [`heuristics.rs`](../crates/mahjong-server/src/cpu/heuristics.rs) | Human-style discard wisdom as score adjustments on candidates. Each heuristic is a `DiscardHeuristic` registered in `DISCARD_HEURISTICS`, and only the ones enabled for the CPU's level apply — that registry, rather than a pile of branches, is what makes per-level toggling and per-heuristic testing possible. |
+| [`heuristics.rs`](../crates/mahjong-server/src/cpu/heuristics.rs) | Human-style discard wisdom as score adjustments on candidates. Each heuristic is a `DiscardHeuristic` registered in `DISCARD_HEURISTICS`, and only the ones enabled for the CPU's level apply — that registry, rather than a pile of branches, is what makes per-level toggling and per-heuristic testing possible. Every heuristic also belongs to a `HeuristicGroup`, which `CpuConfig::without_group` switches off on its own to measure what it contributes. |
 | [`defense.rs`](../crates/mahjong-server/src/cpu/defense.rs) | Tile safety (genbutsu, suji, walls, honours, terminals) combined with threat models per opponent: riichi, melds, flush signs, yakuman signs. |
 | [`personalities.rs`](../crates/mahjong-server/src/cpu/personalities.rs) | The parameter set behind each personality. |
 
 To change how the CPU plays, you almost always want a new `DiscardHeuristic` in
 `heuristics.rs` rather than a branch elsewhere. Validate with the simulation
 example (see [CONTRIBUTING.md](../CONTRIBUTING.md#cpu-simulations)) and quote the
-numbers.
+numbers. The same section shows how to measure what an existing heuristic is
+worth before tuning or removing it.
 
 ## The client
 
@@ -284,11 +285,11 @@ Some files are large. Knowing which before you open them saves surprise:
 | File | Lines | Note |
 |---|---|---|
 | [`round/tests.rs`](../crates/mahjong-server/src/round/tests.rs) | ~2,240 | Hand-flow tests. Mostly independent cases; skim for the one you need. |
-| [`cpu/heuristics_tests.rs`](../crates/mahjong-server/src/cpu/heuristics_tests.rs) | ~2,130 | One block per heuristic. |
+| [`cpu/heuristics_tests.rs`](../crates/mahjong-server/src/cpu/heuristics_tests.rs) | ~2,230 | One block per heuristic. |
 | [`client/game/tests.rs`](../crates/mahjong-client/src/game/tests.rs) | ~1,920 | Client state tests. |
 | [`cpu/client_tests.rs`](../crates/mahjong-server/src/cpu/client_tests.rs) | ~1,840 | CPU decision tests. |
+| [`cpu/heuristics.rs`](../crates/mahjong-server/src/cpu/heuristics.rs) | ~1,710 | The heuristic registry; entries are independent. |
 | [`adapter/remote.rs`](../crates/mahjong-client/src/adapter/remote.rs) | ~1,700 | Connection, join, resync, and reconnect flow. The trickiest file in the client. |
-| [`cpu/heuristics.rs`](../crates/mahjong-server/src/cpu/heuristics.rs) | ~1,560 | The heuristic registry; entries are independent. |
 | [`server/scoring.rs`](../crates/mahjong-server/src/scoring.rs) | ~1,500 | Win judgement and payments. |
 | [`table.rs`](../crates/mahjong-server/src/table.rs) | ~1,480 | Whole-game state. |
 | [`hand_info/hand_analyzer.rs`](../crates/mahjong-core/src/hand_info/hand_analyzer.rs) | ~1,480 | Shanten. Dense, and the place to be most careful. |

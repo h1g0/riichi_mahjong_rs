@@ -179,14 +179,15 @@ let accepted: bool = driver.handle_action(seat, action);
 | [`client.rs`](../crates/mahjong-server/src/cpu/client.rs) | 席そのもの。`ServerEvent` を受け取り `ClientAction` を返します。`CpuConfig`、`CpuLevel`、`CpuPersonality` はここ。 |
 | [`state.rs`](../crates/mahjong-server/src/cpu/state.rs) | イベント列から組み立て直す `CpuGameState`。その席の人間が知り得る情報しか持ちません。これがこのクレートの「イカサマをしない」保証です。 |
 | [`evaluator.rs`](../crates/mahjong-server/src/cpu/evaluator.rs) | 打牌候補ごとの評価。打った後のシャンテン数、受け入れ、推定打点。 |
-| [`heuristics.rs`](../crates/mahjong-server/src/cpu/heuristics.rs) | 人間的な打牌のセオリーを、候補への加点・減点として表現します。各セオリーは `DISCARD_HEURISTICS` に登録された `DiscardHeuristic` で、CPU のレベルで有効なものだけが適用されます。分岐の山ではなくこのレジストリ方式にしていることが、レベル別の切り替えとセオリー単位のテストを可能にしています。 |
+| [`heuristics.rs`](../crates/mahjong-server/src/cpu/heuristics.rs) | 人間的な打牌のセオリーを、候補への加点・減点として表現します。各セオリーは `DISCARD_HEURISTICS` に登録された `DiscardHeuristic` で、CPU のレベルで有効なものだけが適用されます。分岐の山ではなくこのレジストリ方式にしていることが、レベル別の切り替えとセオリー単位のテストを可能にしています。また、各セオリーはいずれかの `HeuristicGroup` に属しており、`CpuConfig::without_group` でそのグループだけを外して効果を測れます。 |
 | [`defense.rs`](../crates/mahjong-server/src/cpu/defense.rs) | 牌の安全度（現物、筋、壁、字牌、端牌）と、相手ごとの脅威モデル（立直、副露、染め手の気配、役満の気配）の組み合わせ。 |
 | [`personalities.rs`](../crates/mahjong-server/src/cpu/personalities.rs) | 各性格の背後にあるパラメータ一式。 |
 
 CPU の打ち方を変えたいときは、ほぼ常に、他所に分岐を足すのではなく
 `heuristics.rs` に新しい `DiscardHeuristic` を追加するのが正解です。検証には
 シミュレーションの example を使い（[コントリビューションガイド](./CONTRIBUTING.ja.md#cpu-シミュレーション)
-を参照）、数値を添えてください。
+を参照）、数値を添えてください。既存のセオリーを調整したり外したりする前に、
+それがどれだけ効いているかを測る方法も同じ節にあります。
 
 ## クライアント
 
@@ -285,11 +286,11 @@ CPU の打ち方を変えたいときは、ほぼ常に、他所に分岐を足�
 | ファイル | 行数 | 備考 |
 |---|---|---|
 | [`round/tests.rs`](../crates/mahjong-server/src/round/tests.rs) | 約 2,240 | 局進行のテスト。ほぼ独立したケースの集まりなので、必要な 1 件を拾い読みすれば十分です。 |
-| [`cpu/heuristics_tests.rs`](../crates/mahjong-server/src/cpu/heuristics_tests.rs) | 約 2,130 | セオリーごとに 1 ブロック。 |
+| [`cpu/heuristics_tests.rs`](../crates/mahjong-server/src/cpu/heuristics_tests.rs) | 約 2,230 | セオリーごとに 1 ブロック。 |
 | [`client/game/tests.rs`](../crates/mahjong-client/src/game/tests.rs) | 約 1,920 | クライアント状態のテスト。 |
 | [`cpu/client_tests.rs`](../crates/mahjong-server/src/cpu/client_tests.rs) | 約 1,840 | CPU の判断のテスト。 |
+| [`cpu/heuristics.rs`](../crates/mahjong-server/src/cpu/heuristics.rs) | 約 1,710 | セオリーのレジストリ。各エントリは独立しています。 |
 | [`adapter/remote.rs`](../crates/mahjong-client/src/adapter/remote.rs) | 約 1,700 | 接続・参加・再同期・再接続の流れ。クライアントで最も込み入ったファイルです。 |
-| [`cpu/heuristics.rs`](../crates/mahjong-server/src/cpu/heuristics.rs) | 約 1,560 | セオリーのレジストリ。各エントリは独立しています。 |
 | [`server/scoring.rs`](../crates/mahjong-server/src/scoring.rs) | 約 1,500 | 和了判定と点数の授受。 |
 | [`table.rs`](../crates/mahjong-server/src/table.rs) | 約 1,480 | ゲーム全体の状態。 |
 | [`hand_info/hand_analyzer.rs`](../crates/mahjong-core/src/hand_info/hand_analyzer.rs) | 約 1,480 | シャンテン数。密度が高く、最も慎重さを要する場所です。 |

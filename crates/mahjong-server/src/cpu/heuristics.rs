@@ -22,6 +22,105 @@ use super::defense::ORPHAN_TYPES;
 use super::evaluator::{DiscardCandidate, estimate_hand_value, get_yakuhai_types};
 use super::state::CpuGameState;
 
+/// Declares [`HeuristicGroup`] together with its `ALL` list, so a new
+/// group can never be missing from the list the tools iterate over.
+macro_rules! heuristic_groups {
+    ($($(#[$doc:meta])* $name:ident,)*) => {
+        /// A heuristic, or a few that only make sense together, that can be
+        /// switched off on its own with [`CpuConfig::without_group`].
+        ///
+        /// Used for leave-one-out measurements: a CPU missing one group
+        /// plays against the full CPU, and the difference in results is that
+        /// group's contribution. Behaviour gated only by
+        /// [`CpuConfig::heuristics_enabled`] belongs to no group.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum HeuristicGroup {
+            $($(#[$doc])* $name,)*
+        }
+
+        impl HeuristicGroup {
+            /// Every group, in declaration order.
+            pub const ALL: &'static [HeuristicGroup] = &[$(HeuristicGroup::$name,)*];
+        }
+    };
+}
+
+heuristic_groups! {
+    /// No call that leaves the hand without a yaku prospect (#162).
+    NoYakuCall,
+    /// The stricter All Triplets / All Simples prospect conditions used from
+    /// normal up (#157, #164); without them the loose weak-level check applies.
+    StrictProspect,
+    /// No fourth meld, which would leave a bare single wait (#166).
+    AvoidBareTanki,
+    /// Pon a value-honour pair from the first copy (#163).
+    YakuhaiPon,
+    /// No cheap call two or more steps from tenpai (#165).
+    CheapDistantCall,
+    /// Closed kans that keep the hand, and none under riichi unless still
+    /// tenpai (#167).
+    KanControl,
+    /// Discard isolated honours and terminals first (#147).
+    IsolatedFirst,
+    /// Keep two-sided shapes over edge and closed shapes (#148).
+    ProtectRyanmen,
+    /// Do not discard dora carelessly (#152).
+    ProtectDora,
+    /// Trim a weak block when a standard hand has six or more (#149).
+    FiveBlock,
+    /// Keep the only pair candidate (#151).
+    SolePair,
+    /// Dismantle shapes whose waits are mostly visible (#153).
+    DeadShapes,
+    /// Break up surplus pairs (#150).
+    ExcessPairs,
+    /// Discard along the chosen route, seven pairs or standard (#154-#156).
+    RouteLock,
+    /// Aim for, or give up on, Thirteen Orphans (#158-#161).
+    Kokushi,
+    /// Discard genbutsu first when folding (#173, #174, #176). The mawashi
+    /// and formal-tenpai weights live in the same adjustment, so disabling
+    /// this group disables them too.
+    Betaori,
+    /// Treat opponents with three or more melds, flush signs, or yakuman
+    /// signs as threats, not only riichi players (#180-#182).
+    ThreatMelds,
+    /// One-chance, live value honours and dora neighbours in tile safety
+    /// (#175, #177).
+    ReadingDetail,
+    /// Keep a near-tenpai hand moving while discarding safely (#179).
+    Mawashi,
+    /// Never discard a dangerous tile as the last discard (#186).
+    LastDiscard,
+    /// Always declare riichi on a tenpai with no yaku (#168).
+    YakulessRiichi,
+    /// Stay closed on a hand already worth mangan (#170).
+    DamaMangan,
+    /// Declare riichi on an uncontested good wait (#169).
+    GoodShapeRiichi,
+    /// Wait for an early bad-shape tenpai to improve (#172).
+    Tegawari,
+    /// Declare a cheap bad-shape tenpai early, stay closed later (#171).
+    CheapBadShapeRiichi,
+    /// Pick the riichi discard that leaves the most unseen copies of the
+    /// waits, rather than the safest tenpai-keeping discard.
+    RiichiTileWaits,
+    /// Push good, valuable hands and fold bad, cheap ones (#178).
+    PushFold,
+    /// Fold a hand two or more steps from tenpai late in the round (#183).
+    EndgameFold,
+    /// Chase a formal tenpai near the exhaustive draw (#184, #185).
+    Keishiki,
+    /// A second-half leader avoids deal-ins above all (#188).
+    TopFold,
+    /// Final-round gaps, being far behind, the dealer seat and the stakes on
+    /// the table (#187, #189-#191).
+    ScoreSituation,
+}
+
+// The disabled groups are kept as a `u64` bit mask in `CpuConfig`.
+const _: () = assert!(HeuristicGroup::ALL.len() <= u64::BITS as usize);
+
 /// Context for computing discard adjustments.
 pub struct DiscardContext<'a> {
     /// The game state as the CPU sees it
@@ -42,6 +141,8 @@ pub struct DiscardHeuristic {
     pub name: &'static str,
     /// Minimum level at which the heuristic activates
     pub min_level: CpuLevel,
+    /// Group that switches it off in leave-one-out measurements
+    pub group: HeuristicGroup,
     /// The adjustment function
     pub apply: fn(&DiscardContext, &DiscardCandidate) -> f64,
 }
@@ -54,48 +155,56 @@ pub const DISCARD_HEURISTICS: &[DiscardHeuristic] = &[
     DiscardHeuristic {
         name: "isolated-honour-terminal-first",
         min_level: CpuLevel::Weak,
+        group: HeuristicGroup::IsolatedFirst,
         apply: isolated_tile_bonus,
     },
     // #148: prefer two-sided shapes over edge/closed shapes (weak+).
     DiscardHeuristic {
         name: "protect-ryanmen-shapes",
         min_level: CpuLevel::Weak,
+        group: HeuristicGroup::ProtectRyanmen,
         apply: shape_protection_bonus,
     },
     // #152: do not discard dora carelessly (weak+).
     DiscardHeuristic {
         name: "protect-dora",
         min_level: CpuLevel::Weak,
+        group: HeuristicGroup::ProtectDora,
         apply: dora_protection_bonus,
     },
     // #173/#174/#176: when defending, genbutsu comes first (weak+).
     DiscardHeuristic {
         name: "genbutsu-first-when-defending",
         min_level: CpuLevel::Weak,
+        group: HeuristicGroup::Betaori,
         apply: defense_safety_bonus,
     },
     // #149: aim for five blocks in a standard hand (normal+).
     DiscardHeuristic {
         name: "five-block-surplus",
         min_level: CpuLevel::Normal,
+        group: HeuristicGroup::FiveBlock,
         apply: five_block_bonus,
     },
     // #151: do not casually break the only pair candidate (normal+).
     DiscardHeuristic {
         name: "protect-sole-pair",
         min_level: CpuLevel::Normal,
+        group: HeuristicGroup::SolePair,
         apply: sole_pair_protection,
     },
     // #153: adjust by how many useful tiles remain visible (normal+).
     DiscardHeuristic {
         name: "dismantle-dead-shapes",
         min_level: CpuLevel::Normal,
+        group: HeuristicGroup::DeadShapes,
         apply: dead_shape_bonus,
     },
     // #150: with three or more pairs, break some up (strong).
     DiscardHeuristic {
         name: "break-excess-pairs",
         min_level: CpuLevel::Strong,
+        group: HeuristicGroup::ExcessPairs,
         apply: excess_pair_bonus,
     },
     // #154/#155/#156: discard along the chosen route,
@@ -103,12 +212,14 @@ pub const DISCARD_HEURISTICS: &[DiscardHeuristic] = &[
     DiscardHeuristic {
         name: "follow-hand-route",
         min_level: CpuLevel::Normal,
+        group: HeuristicGroup::RouteLock,
         apply: route_lock_bonus,
     },
     // #186: never discard dangerously on the final discard (normal+).
     DiscardHeuristic {
         name: "safe-last-discard",
         min_level: CpuLevel::Normal,
+        group: HeuristicGroup::LastDiscard,
         apply: last_discard_safety_bonus,
     },
 ];
@@ -269,12 +380,15 @@ fn defense_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
 
     if close {
         // #179 (strong): mawashi play.
-        if ctx.config.level >= CpuLevel::Strong {
+        if ctx.config.level >= CpuLevel::Strong && ctx.config.uses(HeuristicGroup::Mawashi) {
             weight = 150.0;
         }
         // #184 (normal+): near the exhaustive draw, chase a formal tenpai
         // while still discarding safe-ish tiles.
-        if ctx.config.level >= CpuLevel::Normal && ctx.state.remaining_tiles <= 8 {
+        if ctx.config.level >= CpuLevel::Normal
+            && ctx.state.remaining_tiles <= 8
+            && ctx.config.uses(HeuristicGroup::Keishiki)
+        {
             weight = 150.0;
             // #185 (strong): the dealer, or a non-leader in the final
             // hand, values keeping tenpai even more.
@@ -583,8 +697,9 @@ pub fn discard_adjustment(ctx: &DiscardContext, candidate: &DiscardCandidate) ->
 
 /// Sums adjustments from an explicit registry.
 ///
-/// Heuristics above the CPU's level are skipped; `heuristics_enabled`
-/// false disables everything (for A/B comparison).
+/// Heuristics above the CPU's level, or in a group switched off with
+/// [`CpuConfig::without_group`], are skipped; `heuristics_enabled` false
+/// disables everything (for A/B comparison).
 fn discard_adjustment_with(
     heuristics: &[DiscardHeuristic],
     ctx: &DiscardContext,
@@ -595,7 +710,7 @@ fn discard_adjustment_with(
     }
     heuristics
         .iter()
-        .filter(|h| ctx.config.level >= h.min_level)
+        .filter(|h| ctx.config.level >= h.min_level && ctx.config.uses(h.group))
         .map(|h| (h.apply)(ctx, candidate))
         .sum()
 }
@@ -611,7 +726,10 @@ fn discard_adjustment_with(
 ///   sit in composite shapes (#155).
 /// - When most pairs are "stiff" (honours, terminals, isolated suit
 ///   pairs that cannot extend sideways), head for seven pairs (#156).
-pub(crate) fn preferred_form(state: &CpuGameState) -> Form {
+///
+/// `allow_kokushi` false never picks Thirteen Orphans, for a CPU whose
+/// [`HeuristicGroup::Kokushi`] is switched off.
+pub(crate) fn preferred_form(state: &CpuGameState, allow_kokushi: bool) -> Form {
     if !state.my_melds().is_empty() {
         return Form::Normal;
     }
@@ -621,7 +739,7 @@ pub(crate) fn preferred_form(state: &CpuGameState) -> Form {
         all_tiles.push(drawn);
     }
 
-    if kokushi_route_viable(state, &all_tiles) {
+    if allow_kokushi && kokushi_route_viable(state, &all_tiles) {
         return Form::ThirteenOrphans;
     }
 
@@ -757,7 +875,7 @@ fn route_lock_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
         return 0.0;
     }
 
-    let route = preferred_form(ctx.state);
+    let route = preferred_form(ctx.state, ctx.config.uses(HeuristicGroup::Kokushi));
 
     let mut remaining = ctx.state.my_hand.clone();
     if let Some(drawn) = ctx.state.my_drawn {
@@ -820,39 +938,46 @@ pub fn judge_pon(ctx: &CallContext, called_tile: Tile) -> CallJudgement {
         return CallJudgement::Neutral;
     }
 
-    if ctx.state.my_melds().len() >= 3 {
+    if ctx.state.my_melds().len() >= 3 && ctx.config.uses(HeuristicGroup::AvoidBareTanki) {
         return CallJudgement::Forbid;
     }
 
     if let Some((hand_after, melds_after)) = hand_after_pon(ctx.state, called_tile) {
-        if !has_yaku_prospect_with_rules(
-            &hand_after,
-            &melds_after,
-            ctx.state.my_seat_wind,
-            ctx.state.round_wind,
-            ctx.config.level >= CpuLevel::Normal,
-            ctx.state.opened_all_inside,
-        ) {
+        if ctx.config.uses(HeuristicGroup::NoYakuCall)
+            && !has_yaku_prospect_with_rules(
+                &hand_after,
+                &melds_after,
+                ctx.state.my_seat_wind,
+                ctx.state.round_wind,
+                ctx.config.level >= CpuLevel::Normal
+                    && ctx.config.uses(HeuristicGroup::StrictProspect),
+                ctx.state.opened_all_inside,
+            )
+        {
             return CallJudgement::Forbid;
         }
 
         if ctx.config.level >= CpuLevel::Normal
+            && ctx.config.uses(HeuristicGroup::CheapDistantCall)
             && is_cheap_distant_call(
                 ctx.state,
                 &hand_after,
                 &melds_after,
                 ctx.config.level >= CpuLevel::Strong,
+                ctx.config.uses(HeuristicGroup::ScoreSituation),
             )
         {
             return CallJudgement::Forbid;
         }
     }
 
-    if is_yakuhai(
-        called_tile.get(),
-        ctx.state.my_seat_wind,
-        ctx.state.round_wind,
-    ) {
+    if ctx.config.uses(HeuristicGroup::YakuhaiPon)
+        && is_yakuhai(
+            called_tile.get(),
+            ctx.state.my_seat_wind,
+            ctx.state.round_wind,
+        )
+    {
         return CallJudgement::Encourage;
     }
 
@@ -872,28 +997,33 @@ pub fn judge_chi(ctx: &CallContext, called_tile: Tile, hand_tiles: [Tile; 2]) ->
         return CallJudgement::Neutral;
     }
 
-    if ctx.state.my_melds().len() >= 3 {
+    if ctx.state.my_melds().len() >= 3 && ctx.config.uses(HeuristicGroup::AvoidBareTanki) {
         return CallJudgement::Forbid;
     }
 
     if let Some((hand_after, melds_after)) = hand_after_chi(ctx.state, called_tile, hand_tiles) {
-        if !has_yaku_prospect_with_rules(
-            &hand_after,
-            &melds_after,
-            ctx.state.my_seat_wind,
-            ctx.state.round_wind,
-            ctx.config.level >= CpuLevel::Normal,
-            ctx.state.opened_all_inside,
-        ) {
+        if ctx.config.uses(HeuristicGroup::NoYakuCall)
+            && !has_yaku_prospect_with_rules(
+                &hand_after,
+                &melds_after,
+                ctx.state.my_seat_wind,
+                ctx.state.round_wind,
+                ctx.config.level >= CpuLevel::Normal
+                    && ctx.config.uses(HeuristicGroup::StrictProspect),
+                ctx.state.opened_all_inside,
+            )
+        {
             return CallJudgement::Forbid;
         }
 
         if ctx.config.level >= CpuLevel::Normal
+            && ctx.config.uses(HeuristicGroup::CheapDistantCall)
             && is_cheap_distant_call(
                 ctx.state,
                 &hand_after,
                 &melds_after,
                 ctx.config.level >= CpuLevel::Strong,
+                ctx.config.uses(HeuristicGroup::ScoreSituation),
             )
         {
             return CallJudgement::Forbid;
@@ -909,7 +1039,7 @@ pub fn judge_chi(ctx: &CallContext, called_tile: Tile, hand_tiles: [Tile; 2]) ->
 /// - Under an opponent's riichi, kan only when still tenpai afterwards:
 ///   the new dora indicator could inflate their hand.
 pub fn judge_ankan(ctx: &CallContext, tile_type: TileType) -> CallJudgement {
-    if !ctx.config.heuristics_enabled || ctx.config.level < CpuLevel::Normal {
+    if !ctx.config.uses(HeuristicGroup::KanControl) || ctx.config.level < CpuLevel::Normal {
         return CallJudgement::Neutral;
     }
 
@@ -987,6 +1117,12 @@ pub fn judge_push(ctx: &CallContext, threat_count: usize) -> PushJudgement {
     if !ctx.config.heuristics_enabled || ctx.config.level < CpuLevel::Normal || threat_count == 0 {
         return PushJudgement::Neutral;
     }
+    let push_fold = ctx.config.uses(HeuristicGroup::PushFold);
+    let top_fold = ctx.config.uses(HeuristicGroup::TopFold);
+    let situation = ctx.config.uses(HeuristicGroup::ScoreSituation);
+    if !push_fold && !top_fold {
+        return PushJudgement::Neutral;
+    }
 
     let mut all_tiles = ctx.state.my_hand.clone();
     if let Some(drawn) = ctx.state.my_drawn {
@@ -1032,7 +1168,7 @@ pub fn judge_push(ctx: &CallContext, threat_count: usize) -> PushJudgement {
 
         // #188: a second-half leader avoids deal-ins above all,
         // pushing only a mangan-class good shape.
-        if ctx.state.is_top() && ctx.state.is_second_half() {
+        if top_fold && ctx.state.is_top() && ctx.state.is_second_half() {
             return if good_shape && high_value {
                 PushJudgement::Push
             } else {
@@ -1040,18 +1176,21 @@ pub fn judge_push(ctx: &CallContext, threat_count: usize) -> PushJudgement {
             };
         }
 
+        if !push_fold {
+            return PushJudgement::Neutral;
+        }
         if good_shape && (high_value || dealer || threat_count == 1) {
             return PushJudgement::Push;
         }
         if !good_shape && !high_value {
             // #190: the dealer defers against a single threat
             // (the legacy judgement pushes at tenpai).
-            if dealer && threat_count == 1 {
+            if situation && dealer && threat_count == 1 {
                 return PushJudgement::Neutral;
             }
             // #191 (strong): big stakes remove the fold recommendation.
             let stakes = ctx.state.riichi_sticks as i32 * 1000 + ctx.state.honba as i32 * 300;
-            if ctx.config.level >= CpuLevel::Strong && stakes >= 2000 {
+            if situation && ctx.config.level >= CpuLevel::Strong && stakes >= 2000 {
                 return PushJudgement::Neutral;
             }
             return PushJudgement::Fold;
@@ -1060,13 +1199,20 @@ pub fn judge_push(ctx: &CallContext, threat_count: usize) -> PushJudgement {
     }
 
     // #188: a second-half leader never pushes below tenpai.
-    if ctx.state.is_top() && ctx.state.is_second_half() {
+    if top_fold && ctx.state.is_top() && ctx.state.is_second_half() {
         return PushJudgement::Fold;
+    }
+    if !push_fold {
+        return PushJudgement::Neutral;
     }
 
     // 2-shanten: keep pushing a mangan-class hand against one threat;
     // when far behind the bar drops (#189).
-    let value_threshold = if is_far_behind(ctx.state) { 4.0 } else { 6.0 };
+    let value_threshold = if situation && is_far_behind(ctx.state) {
+        4.0
+    } else {
+        6.0
+    };
     if shanten.as_i32() == 2
         && threat_count == 1
         && estimate_hand_value(&all_tiles, ctx.state) >= value_threshold
@@ -1142,7 +1288,7 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
         .collect();
 
     // #168: no wait carries a yaku, so riichi is the only path to a win.
-    if values.iter().all(Option::is_none) {
+    if ctx.config.uses(HeuristicGroup::YakulessRiichi) && values.iter().all(Option::is_none) {
         return RiichiJudgement::Declare;
     }
 
@@ -1150,7 +1296,8 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
     // and deal-in risk and stay easy to win off discards. When far
     // behind, growing the hand matters more, so declare instead (#189).
     if ctx.config.level >= CpuLevel::Normal
-        && !is_far_behind(ctx.state)
+        && ctx.config.uses(HeuristicGroup::DamaMangan)
+        && !(ctx.config.uses(HeuristicGroup::ScoreSituation) && is_far_behind(ctx.state))
         && values.iter().all(|v| matches!(v, Some(han) if *han >= 5))
     {
         return RiichiJudgement::Damaten;
@@ -1165,7 +1312,7 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
         .any(|(i, &r)| i != my_idx && r);
 
     // #169: an uncontested good shape declares for value.
-    if wait_count >= 6 && !opponent_riichi {
+    if ctx.config.uses(HeuristicGroup::GoodShapeRiichi) && wait_count >= 6 && !opponent_riichi {
         return RiichiJudgement::Declare;
     }
 
@@ -1174,13 +1321,16 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
         let turn = ctx.state.turn();
 
         if ctx.config.level >= CpuLevel::Strong
+            && ctx.config.uses(HeuristicGroup::Tegawari)
             && turn <= 6
             && good_shape_upgrade_draws(&remaining, &visible) >= 12
         {
             return RiichiJudgement::Damaten;
         }
 
-        if ctx.config.level >= CpuLevel::Normal {
+        if ctx.config.level >= CpuLevel::Normal
+            && ctx.config.uses(HeuristicGroup::CheapBadShapeRiichi)
+        {
             let max_han = values.iter().flatten().max().copied().unwrap_or(0);
             // A cheap bad shape holds back mid-to-late game...
             if max_han <= 2 && turn >= 10 {
@@ -1329,22 +1479,27 @@ fn is_cheap_distant_call(
     hand_after: &[Tile],
     melds_after: &[Meld],
     consider_stakes: bool,
+    situation: bool,
 ) -> bool {
     if state.my_seat_wind == Wind::East {
         return false;
     }
 
-    if state.is_final_round() && state.gap_to_next_rank().is_some_and(|gap| gap <= 3900) {
+    if situation
+        && state.is_final_round()
+        && state.gap_to_next_rank().is_some_and(|gap| gap <= 3900)
+    {
         return false;
     }
 
     let stakes = state.riichi_sticks as i32 * 1000 + state.honba as i32 * 300;
-    if consider_stakes && stakes >= 2000 {
+    if situation && consider_stakes && stakes >= 2000 {
         return false;
     }
 
-    let needs_big_win =
-        state.is_final_round() && state.gap_to_next_rank().is_some_and(|gap| gap >= 8000);
+    let needs_big_win = situation
+        && state.is_final_round()
+        && state.gap_to_next_rank().is_some_and(|gap| gap >= 8000);
 
     let hand = Hand::new_with_melds(hand_after.to_vec(), melds_after.to_vec(), None);
     if !needs_big_win && calc_shanten_number(&hand).as_i32() < 2 {
@@ -1382,11 +1537,7 @@ fn is_cheap_distant_call(
             suits_used[tile_type / 9] = true;
         }
     }
-    if suits_used.iter().filter(|&&u| u).count() <= 1 {
-        return false;
-    }
-
-    true
+    suits_used.iter().filter(|&&u| u).count() > 1
 }
 
 /// Builds the hand and melds after a pon; `None` when the hand lacks

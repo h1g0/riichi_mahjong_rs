@@ -270,12 +270,12 @@ pub(super) fn draw_meld_group(
     match meld.category {
         MeldType::Kan if meld.from == MeldFrom::Myself => {
             // Concealed kan: tiles 1 and 4 face down, 2 and 3 face up.
-            for i in 0..4 {
+            for (i, tile) in meld.tiles.iter().enumerate().take(4) {
                 let x = base_x + i as f32 * tw;
                 if i == 0 || i == 3 {
                     draw_meld_tile_back(x, base_y, tw, th, tile_textures);
                 } else {
-                    draw_meld_tile(x, base_y, &meld.tiles[i], tw, th, tile_textures, tile_tint);
+                    draw_meld_tile(x, base_y, tile, tw, th, tile_textures, tile_tint);
                 }
             }
         }
@@ -317,12 +317,12 @@ pub(super) fn draw_meld_group(
             // Pon: the sideways slot follows the call source.
             let side_idx = sideways_index(meld.from, 3);
             let mut x = base_x;
-            for i in 0..3 {
+            for (i, tile) in meld.tiles.iter().enumerate().take(3) {
                 if i == side_idx {
                     draw_meld_tile_sideways(
                         x,
                         base_y + (th - tw),
-                        &meld.tiles[i],
+                        tile,
                         tw,
                         th,
                         tile_textures,
@@ -330,7 +330,7 @@ pub(super) fn draw_meld_group(
                     );
                     x += th;
                 } else {
-                    draw_meld_tile(x, base_y, &meld.tiles[i], tw, th, tile_textures, tile_tint);
+                    draw_meld_tile(x, base_y, tile, tw, th, tile_textures, tile_tint);
                     x += tw;
                 }
             }
@@ -339,12 +339,12 @@ pub(super) fn draw_meld_group(
             // Called kan: same, with four tiles.
             let side_idx = sideways_index(meld.from, 4);
             let mut x = base_x;
-            for i in 0..4 {
+            for (i, tile) in meld.tiles.iter().enumerate().take(4) {
                 if i == side_idx {
                     draw_meld_tile_sideways(
                         x,
                         base_y + (th - tw),
-                        &meld.tiles[i],
+                        tile,
                         tw,
                         th,
                         tile_textures,
@@ -352,7 +352,7 @@ pub(super) fn draw_meld_group(
                     );
                     x += th;
                 } else {
-                    draw_meld_tile(x, base_y, &meld.tiles[i], tw, th, tile_textures, tile_tint);
+                    draw_meld_tile(x, base_y, tile, tw, th, tile_textures, tile_tint);
                     x += tw;
                 }
             }

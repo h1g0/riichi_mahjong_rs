@@ -150,6 +150,26 @@ cargo run -p mahjong-server --release --example cpu_simulation -- 100 42 2>/dev/
 決定的なので、変更の前後で和了率・放銃率・平均着順を比較すればリグレッション
 チェックとして機能します。プルリクエストには変更前後の数値を記載してください。
 
+1 つのセオリーがどれだけ効いているかを見るには、そのセオリーだけを外した CPU と
+完全な CPU を対戦させます。セオリーは
+`crates/mahjong-server/src/cpu/heuristics.rs` の `HeuristicGroup` でまとめられて
+おり、`CpuConfig::without_group` で 1 グループだけを外せます。
+
+```sh
+cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 NoYakuCall Tegawari
+```
+
+引数は「対局ペア数」「シード」「スレッド数」と、測りたいグループです（`all` は
+すべてのセオリーを外します）。各ペアは同じ牌山を席を入れ替えて 2 回打つので、
+配牌やツモの運は打ち消し合います。それでも、平均着順で数百分の 1 程度の差を
+見分けるには数千ペアが必要です。もう 1 つの example は、各グループが判断を変える頻度を
+数えます。出番のないセオリーと、出番はあるのに効いていないセオリーを見分けるのに
+使います。
+
+```sh
+cargo run -p mahjong-server --release --example heuristic_probe -- 200 11 8
+```
+
 ### mjai ツール
 
 CPU 対戦相手は [mjai](https://mjai.app) のボットとして動かせます。また、対局を

@@ -14,8 +14,8 @@ fn test_round_new() {
     assert_eq!(round.phase, TurnPhase::Draw);
     assert!(round.result.is_none());
 
-    for i in 0..4 {
-        assert_eq!(round.players[i].hand.tiles().len(), 13);
+    for player in &round.players {
+        assert_eq!(player.hand.tiles().len(), 13);
     }
 
     assert_eq!(round.players[0].seat_wind, Wind::East);
@@ -570,10 +570,9 @@ fn test_check_available_calls_offers_daiminkan() {
 #[test]
 fn test_first_pon_declaration_is_not_overwritten() {
     let mut round = Round::new(Wind::East, 0, [25000; 4], 0, 0, 0, 4, Settings::new());
-    for player_idx in 1..4 {
-        let seat_wind = round.players[player_idx].seat_wind;
+    for player in round.players.iter_mut().skip(1) {
         let hand = mahjong_core::hand::Hand::from("11m234p567s789m12z");
-        round.players[player_idx] = Player::new(seat_wind, hand.tiles().to_vec(), 25000);
+        *player = Player::new(player.seat_wind, hand.tiles().to_vec(), 25000);
     }
 
     let call_state = round.check_available_calls(Tile::new(Tile::M1), 0);
@@ -1214,11 +1213,10 @@ fn setup_triple_ron(round: &mut Round) {
     round.players[0] = p0;
 
     // Players 1-3: 234m456m234p456p5s waiting on 5s, all tanyao.
-    for i in 1..=3 {
-        let seat = round.players[i].seat_wind;
-        let mut p = Player::new(seat, vec![], 25000);
+    for player in round.players.iter_mut().skip(1) {
+        let mut p = Player::new(player.seat_wind, vec![], 25000);
         p.hand = mahjong_core::hand::Hand::from("234m456m234p456p5s");
-        round.players[i] = p;
+        *player = p;
     }
 
     round.current_player = 0;
@@ -1722,8 +1720,8 @@ fn test_sanma_round_setup() {
     assert_eq!(round.players[2].seat_wind, Wind::West);
 
     // Seats 0-2 get 13 tiles; the dummy seat has none and zero points.
-    for i in 0..3 {
-        assert_eq!(round.players[i].hand.tiles().len(), 13);
+    for player in round.players.iter().take(3) {
+        assert_eq!(player.hand.tiles().len(), 13);
     }
     assert!(round.players[3].hand.tiles().is_empty());
     assert_eq!(round.players[3].score, 0);
@@ -1732,8 +1730,8 @@ fn test_sanma_round_setup() {
     assert_eq!(round.wall.remaining(), 55);
 
     // No 2m-8m may appear.
-    for i in 0..3 {
-        for tile in round.players[i].hand.tiles() {
+    for player in round.players.iter().take(3) {
+        for tile in player.hand.tiles() {
             assert!(
                 !(Tile::M2..=Tile::M8).contains(&tile.get()),
                 "a three-player hand contains a 2-8 characters tile: {:?}",
@@ -2173,8 +2171,8 @@ fn test_sanma_three_winds_draw() {
     round.drain_events();
 
     // All players discard the same wind (East) on their first discard.
-    for i in 0..3 {
-        round.players[i].discards.push(crate::player::Discard {
+    for player in round.players.iter_mut().take(3) {
+        player.discards.push(crate::player::Discard {
             tile: Tile::new(Tile::Z1),
             is_tsumogiri: false,
             is_riichi_declaration: false,
