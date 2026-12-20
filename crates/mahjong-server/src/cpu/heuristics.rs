@@ -95,6 +95,9 @@ heuristic_groups! {
     Mawashi,
     /// Never discard a dangerous tile as the last discard (#186).
     LastDiscard,
+    /// Late in the hand, rate tiles against every opponent when none shows a
+    /// tenpai sign (#408).
+    LatentThreat,
     /// Build an open hand toward a tenpai that carries a yaku (#414).
     OpenHandYaku,
     /// Always declare riichi on a tenpai with no yaku (#168).
@@ -416,27 +419,33 @@ fn defense_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
     c.safety * weight
 }
 
-/// #186: never discard dangerously on the hand's final discard.
+/// Weight of safety on the CPU's last discard of the hand (#186, #407).
+const LAST_DISCARD_SAFETY_WEIGHT: f64 = 1000.0;
+
+/// What keeping tenpai is worth on the last discard, in the same units:
+/// a safety difference above 0.5 (an off-suji inside tile against a
+/// genbutsu) still outweighs the exhaustive-draw payment.
+const LAST_DISCARD_TENPAI_WORTH: f64 = 500.0;
+
+/// #186, #407: never discard dangerously on the CPU's last discard.
 ///
-/// With the wall empty this discard is the last action of the hand, so
-/// advancing the hand is worthless; safety gets a heavy weight even while
-/// pushing. Keeping formal tenpai (~100 points = one shanten step) still
-/// wins over suji-sized safety differences, but never over pushing an
-/// off-suji dangerous tile.
+/// With no draw of its own left, advancing the hand is worthless: only
+/// keeping tenpai still pays, at the exhaustive draw. This cancels the
+/// shanten term of the base score, credits tenpai, and lets safety decide
+/// the rest. Riichi hands have no choice to make.
 fn last_discard_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
-    if ctx.state.remaining_tiles > 0 {
+    let state = ctx.state;
+    if state.is_riichi || state.remaining_tiles >= state.player_count() {
         return 0.0;
     }
 
-    let my_idx = CpuGameState::wind_to_index(ctx.state.my_seat_wind);
-    let any_threat = (0..4).any(|i| {
-        i != my_idx && (ctx.state.player_riichi[i] || ctx.state.player_melds[i].len() >= 3)
-    });
-    if !any_threat {
-        return 0.0;
-    }
-
-    c.safety * 200.0
+    let shanten = c.shanten.as_i32().max(0);
+    let tenpai = if shanten == 0 {
+        LAST_DISCARD_TENPAI_WORTH
+    } else {
+        0.0
+    };
+    c.safety * LAST_DISCARD_SAFETY_WEIGHT + tenpai + f64::from(shanten) * 100.0
 }
 
 /// Tiles left in the wall at or below which an open hand stops steering
