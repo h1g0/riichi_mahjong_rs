@@ -4,6 +4,7 @@
 //! combined with opponent threat models (riichi, melds, flush signs,
 //! yakuman signs).
 
+use mahjong_core::hand_info::meld::Meld;
 use mahjong_core::tile::{Tile, TileType, Wind, dora_indicator_to_dora_in};
 
 use super::client::{CpuConfig, CpuLevel, is_yakuhai};
@@ -26,6 +27,14 @@ pub(crate) const ORPHAN_TYPES: [TileType; 13] = [
     Tile::Z6,
     Tile::Z7,
 ];
+
+/// Safety of a half-suji 4, 5 or 6 (#406): one of its two two-sided
+/// waits is gone, which puts it about level with a 2 or 8 with no suji.
+const HALF_SUJI_SAFETY: f64 = 0.3;
+
+/// Share of a flush suspect's threat left on suits outside the flush
+/// (#416). Not zero: the reading can be wrong.
+const FLUSH_OFF_SUIT_WEIGHT: f64 = 0.3;
 
 /// Threat assessment of one opponent.
 #[derive(Debug, Clone, Default)]
@@ -64,9 +73,13 @@ pub fn evaluate_safety(tile: Tile, state: &CpuGameState, config: &CpuConfig) -> 
             continue;
         };
 
+        // A riichi player is also furiten on every tile that passed them.
+        let mut safe_tiles = state.all_discards[i].clone();
+        safe_tiles.extend(&state.passed_after_riichi[i]);
+
         let safety = evaluate_safety_against_threat(
             tile,
-            &state.all_discards[i],
+            &safe_tiles,
             state,
             Wind::from_index(i),
             &threat,
@@ -166,24 +179,13 @@ pub(crate) fn assess_threat(
         }
     }
 
-    // #181: flush signs (normal and up): two or more melds all in one
-    // suit (plus honours).
-    if config.level >= CpuLevel::Normal && melds.len() >= 2 {
-        let mut suits_used = [false; 3];
-        let mut has_number_meld = false;
-        for meld in melds.iter() {
-            for t in &meld.tiles {
-                if t.get() < 27 {
-                    suits_used[(t.get() / 9) as usize] = true;
-                    has_number_meld = true;
-                }
-            }
-        }
-        let used: Vec<usize> = (0..3).filter(|&s| suits_used[s]).collect();
-        if has_number_meld && used.len() == 1 {
-            threat.flush_suit = Some(used[0]);
-            threat.weight = threat.weight.max(0.6);
-        }
+    // #181: flush signs (normal and up), read from melds and discards
+    // (#416).
+    if config.level >= CpuLevel::Normal
+        && let Some(suit) = flush_suit_sign(melds, &state.all_discards[idx])
+    {
+        threat.flush_suit = Some(suit);
+        threat.weight = threat.weight.max(0.6);
     }
 
     if threat.weight > 0.0 {
@@ -191,6 +193,37 @@ pub(crate) fn assess_threat(
     } else {
         None
     }
+}
+
+/// The suit an opponent seems to be collecting for a flush (#181, #416).
+///
+/// Every melded suit tile must be in that one suit. Two such melds make a
+/// flush likely unless the discards show the suit: two or more of it
+/// making up a quarter of the pool, or four or more in all. One meld is
+/// enough once the opponent has discarded six tiles with none of the suit
+/// and at most one honour among them.
+fn flush_suit_sign(melds: &[Meld], discards: &[Tile]) -> Option<usize> {
+    let mut suits = melds
+        .iter()
+        .flat_map(|m| &m.tiles)
+        .filter(|t| t.get() < 27)
+        .map(|t| (t.get() / 9) as usize);
+    let suit = suits.next()?;
+    if !suits.all(|s| s == suit) {
+        return None;
+    }
+
+    let in_suit = discards
+        .iter()
+        .filter(|t| t.get() < 27 && (t.get() / 9) as usize == suit)
+        .count();
+    let honours = discards.iter().filter(|t| t.get() >= 27).count();
+    let suspected = if melds.len() >= 2 {
+        !(in_suit >= 4 || (in_suit >= 2 && in_suit * 4 >= discards.len()))
+    } else {
+        discards.len() >= 6 && in_suit == 0 && honours <= 1
+    };
+    suspected.then_some(suit)
 }
 
 /// Counts publicly visible copies, excluding our own hand and drawn tile.
@@ -306,7 +339,8 @@ fn evaluate_safety_against_threat(
             0 | 8 => 0.4, // 1, 9
             1 | 7 => 0.3, // 2, 8
             2 | 6 => 0.2, // 3, 7
-            _ => 0.15,    // 4, 5, 6
+            _ if is_half_suji(tt, opponent_discards) => HALF_SUJI_SAFETY,
+            _ => 0.15, // 4, 5, 6
         };
 
         // #175 (normal+): one-chance tiles lean safe.
@@ -316,23 +350,28 @@ fn evaluate_safety_against_threat(
     }
 
     // #177 (normal+): dora and its neighbours cluster in opponents'
-    // hands, so they are extra dangerous.
-    if strict && tt < 27 && is_dora_or_neighbor(tt, state) {
+    // hands, so they are extra dangerous. A dora honour too, waited on as a
+    // pair or a single tile, unless at most one copy is left (#417).
+    if strict && is_dora_or_neighbor(tt, state) && (tt < 27 || visible_counts[tt as usize] < 3) {
         base = (base - 0.08).max(0.05);
     }
 
-    // #181: the flush suit and honours get more dangerous.
-    if let Some(suit) = threat.flush_suit
-        && (tt >= 27 || (tt / 9) as usize == suit)
-    {
-        base *= 0.5;
+    // #181: the flush suit and honours get more dangerous, and the other
+    // suits, which a flush cannot use, much less so (#416).
+    let mut weight = threat.weight;
+    if let Some(suit) = threat.flush_suit {
+        if tt >= 27 || (tt / 9) as usize == suit {
+            base *= 0.5;
+        } else {
+            weight *= FLUSH_OFF_SUIT_WEIGHT;
+        }
     }
 
     // Scale by threat weight: weaker threats discount the danger.
-    if threat.weight >= 1.0 {
+    if weight >= 1.0 {
         base
     } else {
-        1.0 - (1.0 - base) * threat.weight
+        1.0 - (1.0 - base) * weight
     }
 }
 
@@ -356,62 +395,36 @@ fn is_dora_or_neighbor(tile_type: TileType, state: &CpuGameState) -> bool {
     false
 }
 
-/// Whether the tile is suji-safe against the opponent's discards.
+/// The tiles three steps away in the same suit: the other end of each
+/// two-sided wait that could hit `tile_type`. Ends and honours have fewer.
+fn suji_partners(tile_type: TileType) -> impl Iterator<Item = TileType> {
+    let num = tile_type % 9;
+    let suited = tile_type < 27;
+    [
+        (suited && num >= 3).then(|| tile_type - 3),
+        (suited && num <= 5).then(|| tile_type + 3),
+    ]
+    .into_iter()
+    .flatten()
+}
+
+/// Whether the tile is suji-safe against the opponent's discards: every
+/// two-sided wait through it is ruled out (#406).
 ///
-/// E.g. a discarded 4m makes 1m and 7m suji; 5m makes 2m/8m;
-/// 6m makes 3m/9m.
+/// A 1 needs the 4; a 4 needs both the 1 and the 7, since the 1 alone
+/// leaves the 4-7 wait open.
 fn is_suji(tile_type: TileType, opponent_discards: &[Tile]) -> bool {
-    if tile_type >= 27 {
-        return false; // Honours have no suji.
-    }
+    let discarded = |t: TileType| opponent_discards.iter().any(|d| d.get() == t);
+    let mut partners = suji_partners(tile_type).peekable();
+    partners.peek().is_some() && partners.all(discarded)
+}
 
-    let suit_start = (tile_type / 9) * 9;
-    let num = tile_type - suit_start; // 0-8
-
-    // Suji pairs: (1,4), (2,5), (3,6), (4,7), (5,8), (6,9);
-    // num is 0-indexed.
-    let suji_partner = match num {
-        0 => Some(suit_start + 3), // 1 -> 4
-        1 => Some(suit_start + 4), // 2 -> 5
-        2 => Some(suit_start + 5), // 3 -> 6
-        3 => {
-            // 4 -> 1 or 7
-            if opponent_discards.iter().any(|d| d.get() == suit_start)
-                || opponent_discards.iter().any(|d| d.get() == suit_start + 6)
-            {
-                return true;
-            }
-            return false;
-        }
-        4 => {
-            // 5 -> 2 or 8
-            if opponent_discards.iter().any(|d| d.get() == suit_start + 1)
-                || opponent_discards.iter().any(|d| d.get() == suit_start + 7)
-            {
-                return true;
-            }
-            return false;
-        }
-        5 => {
-            // 6 -> 3 or 9
-            if opponent_discards.iter().any(|d| d.get() == suit_start + 2)
-                || opponent_discards.iter().any(|d| d.get() == suit_start + 8)
-            {
-                return true;
-            }
-            return false;
-        }
-        6 => Some(suit_start + 3), // 7 -> 4
-        7 => Some(suit_start + 4), // 8 -> 5
-        8 => Some(suit_start + 5), // 9 -> 6
-        _ => None,
-    };
-
-    if let Some(partner) = suji_partner {
-        opponent_discards.iter().any(|d| d.get() == partner)
-    } else {
-        false
-    }
+/// Half suji (#406): a 4, 5 or 6 with one of its two two-sided waits
+/// ruled out. Safer than no suji, far less safe than full suji.
+fn is_half_suji(tile_type: TileType, opponent_discards: &[Tile]) -> bool {
+    let discarded = |t: TileType| opponent_discards.iter().any(|d| d.get() == t);
+    suji_partners(tile_type).filter(|&t| discarded(t)).count() == 1
+        && suji_partners(tile_type).count() == 2
 }
 
 /// Whether the tile is wall-safe (no-chance): when every copy of a
@@ -524,9 +537,14 @@ mod tests {
     use mahjong_core::tile::{Tile, Wind};
 
     use crate::cpu::client::CpuPersonality;
+    use crate::protocol::ServerEvent;
 
     fn test_config() -> CpuConfig {
         CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+    }
+
+    fn tiles(types: &[TileType]) -> Vec<Tile> {
+        types.iter().map(|&t| Tile::new(t)).collect()
     }
 
     fn pon_meld(tile_type: u32) -> Meld {
@@ -772,6 +790,116 @@ mod tests {
         );
     }
 
+    fn chi_meld(start: TileType) -> Meld {
+        Meld {
+            tiles: tiles(&[start, start + 1, start + 2]),
+            category: MeldType::Chi,
+            from: MeldFrom::Previous,
+            called_tile: Some(Tile::new(start)),
+        }
+    }
+
+    #[test]
+    fn test_flush_read_from_discards() {
+        // #416: two character chiis, but five characters discarded.
+        let mut state = CpuGameState::new();
+        state.my_seat_wind = Wind::East;
+        state.player_melds[1] = vec![chi_meld(Tile::M1), chi_meld(Tile::M2)];
+        let config = test_config();
+
+        state.all_discards[1] = tiles(&[Tile::P1, Tile::S9, Tile::P8, Tile::S2, Tile::P4]);
+        let threat = assess_threat(&state, 1, &config).expect("flush signs");
+        assert_eq!(threat.flush_suit, Some(0));
+
+        state.all_discards[1] = tiles(&[Tile::M1, Tile::M3, Tile::M6, Tile::M7, Tile::M9]);
+        assert!(assess_threat(&state, 1, &config).is_none());
+    }
+
+    #[test]
+    fn test_flush_read_from_one_meld() {
+        // #416: one bamboo pon and six discards without a bamboo or an
+        // honour beyond one.
+        let mut state = CpuGameState::new();
+        state.player_melds[1] = vec![pon_meld(Tile::S7)];
+        let config = test_config();
+        state.all_discards[1] =
+            tiles(&[Tile::M1, Tile::P9, Tile::Z1, Tile::M5, Tile::P3, Tile::M8]);
+        let threat = assess_threat(&state, 1, &config).expect("flush signs");
+        assert_eq!(threat.flush_suit, Some(2));
+
+        // Five discards are too few to tell.
+        state.all_discards[1].pop();
+        assert!(assess_threat(&state, 1, &config).is_none());
+        // A bamboo in the discards rules it out.
+        state.all_discards[1].push(Tile::new(Tile::S2));
+        assert!(assess_threat(&state, 1, &config).is_none());
+    }
+
+    #[test]
+    fn test_flush_suit_far_riskier_than_other_suits() {
+        // #416: against a character flush, 5p is much safer than 5m or
+        // a live North.
+        let mut state = CpuGameState::new();
+        state.my_seat_wind = Wind::East;
+        state.player_melds[1] = vec![chi_meld(Tile::M1), chi_meld(Tile::M2)];
+        let config = test_config();
+        let safety = |t: TileType| evaluate_safety(Tile::new(t), &state, &config);
+
+        let (in_suit, honour, off_suit) = (safety(Tile::M5), safety(Tile::Z4), safety(Tile::P5));
+        assert!(in_suit < off_suit && honour < off_suit);
+        assert!(off_suit - honour > 0.2, "{honour} vs {off_suit}");
+    }
+
+    #[test]
+    fn test_tile_passed_after_riichi_is_safe() {
+        // #405: South declares riichi; the 5p West discards afterwards
+        // passes South, who is now furiten on it.
+        let mut state = CpuGameState::new();
+        state.my_seat_wind = Wind::East;
+        let discard = |state: &mut CpuGameState, player: Wind, tile: TileType| {
+            state.update(&ServerEvent::TileDiscarded {
+                player,
+                tile: Tile::new(tile),
+                is_tsumogiri: false,
+                hand_index: None,
+            });
+        };
+        let config = test_config();
+
+        // Discarded before the riichi: no help.
+        discard(&mut state, Wind::West, Tile::M5);
+        state.update(&ServerEvent::PlayerRiichi {
+            player: Wind::South,
+            scores: [25000, 24000, 25000, 25000],
+            riichi_sticks: 1,
+        });
+        assert!(evaluate_safety(Tile::new(Tile::M5), &state, &config) < 0.5);
+
+        let before = evaluate_safety(Tile::new(Tile::P5), &state, &config);
+        discard(&mut state, Wind::West, Tile::P5);
+        assert!(before < 0.5);
+        assert_eq!(evaluate_safety(Tile::new(Tile::P5), &state, &config), 1.0);
+    }
+
+    #[test]
+    fn test_passed_tile_counts_only_against_riichi_players() {
+        // #405: West has three melds but no riichi; a 5p East discarded
+        // after South's riichi is safe against South, not West.
+        let mut state = CpuGameState::new();
+        state.my_seat_wind = Wind::North;
+        state.player_riichi[1] = true;
+        state.player_melds[2] = vec![pon_meld(Tile::M2), pon_meld(Tile::S7), pon_meld(Tile::Z5)];
+        state.update(&ServerEvent::TileDiscarded {
+            player: Wind::East,
+            tile: Tile::new(Tile::P5),
+            is_tsumogiri: false,
+            hand_index: None,
+        });
+        assert_eq!(state.passed_after_riichi[1], tiles(&[Tile::P5]));
+        assert!(state.passed_after_riichi[2].is_empty());
+        assert!(evaluate_safety(Tile::new(Tile::P5), &state, &test_config()) < 1.0);
+    }
+
     #[test]
     fn test_melded_threat_weaker_than_riichi() {
         let melds = vec![pon_meld(Tile::M2), pon_meld(Tile::P5), pon_meld(Tile::S7)];
@@ -824,6 +952,29 @@ mod tests {
         let near_dora = evaluate_safety(Tile::new(Tile::M5), &state, &config);
         let plain = evaluate_safety(Tile::new(Tile::S5), &state, &config);
         assert!(near_dora < plain);
+    }
+
+    #[test]
+    fn test_dora_honour_more_dangerous() {
+        // #417: South against a West riichi, one copy visible.
+        let mut state = CpuGameState::new();
+        state.my_seat_wind = Wind::East;
+        state.player_riichi[2] = true;
+        state.all_discards[1] = tiles(&[Tile::Z2]);
+        let config = test_config();
+        let south = |state: &CpuGameState| evaluate_safety(Tile::new(Tile::Z2), state, &config);
+
+        state.dora_indicators = tiles(&[Tile::Z3]); // dora: North
+        let plain = south(&state);
+        state.dora_indicators = tiles(&[Tile::Z1]); // dora: South
+        let dora = south(&state);
+        assert!(dora < plain, "dora {dora} vs plain {plain}");
+
+        // With three copies visible the last one is nearly safe either way.
+        state.all_discards[1] = tiles(&[Tile::Z2; 3]);
+        let dora = south(&state);
+        state.dora_indicators = tiles(&[Tile::Z3]);
+        assert_eq!(dora, south(&state));
     }
 
     #[test]
@@ -912,24 +1063,50 @@ mod tests {
     }
 
     #[test]
-    fn test_suji_4m_when_1m_or_7m_discarded() {
-        assert!(is_suji(Tile::M4, &[Tile::new(Tile::M1)]));
-        assert!(is_suji(Tile::M4, &[Tile::new(Tile::M7)]));
+    fn test_suji_4m_needs_1m_and_7m() {
+        // #406: one side alone leaves the other two-sided wait open.
+        assert!(!is_suji(Tile::M4, &[Tile::new(Tile::M1)]));
+        assert!(!is_suji(Tile::M4, &[Tile::new(Tile::M7)]));
+        assert!(is_suji(Tile::M4, &tiles(&[Tile::M1, Tile::M7])));
         assert!(!is_suji(Tile::M4, &[Tile::new(Tile::M2)]));
     }
 
     #[test]
-    fn test_suji_5m_when_2m_or_8m_discarded() {
-        assert!(is_suji(Tile::M5, &[Tile::new(Tile::M2)]));
-        assert!(is_suji(Tile::M5, &[Tile::new(Tile::M8)]));
-        assert!(!is_suji(Tile::M5, &[Tile::new(Tile::M1)]));
+    fn test_suji_5m_needs_2m_and_8m() {
+        assert!(!is_suji(Tile::M5, &[Tile::new(Tile::M2)]));
+        assert!(!is_suji(Tile::M5, &[Tile::new(Tile::M8)]));
+        assert!(is_suji(Tile::M5, &tiles(&[Tile::M2, Tile::M8])));
     }
 
     #[test]
-    fn test_suji_6m_when_3m_or_9m_discarded() {
-        assert!(is_suji(Tile::M6, &[Tile::new(Tile::M3)]));
-        assert!(is_suji(Tile::M6, &[Tile::new(Tile::M9)]));
-        assert!(!is_suji(Tile::M6, &[Tile::new(Tile::M2)]));
+    fn test_suji_6m_needs_3m_and_9m() {
+        assert!(!is_suji(Tile::M6, &[Tile::new(Tile::M3)]));
+        assert!(!is_suji(Tile::M6, &[Tile::new(Tile::M9)]));
+        assert!(is_suji(Tile::M6, &tiles(&[Tile::M3, Tile::M9])));
+    }
+
+    #[test]
+    fn test_half_suji() {
+        // #406: half suji applies only to 4, 5 and 6 with one side covered.
+        assert!(is_half_suji(Tile::P4, &[Tile::new(Tile::P1)]));
+        assert!(is_half_suji(Tile::P4, &[Tile::new(Tile::P7)]));
+        assert!(!is_half_suji(Tile::P4, &tiles(&[Tile::P1, Tile::P7])));
+        assert!(!is_half_suji(Tile::P4, &[]));
+        assert!(!is_half_suji(Tile::P1, &[Tile::new(Tile::P4)]));
+        assert!(!is_half_suji(Tile::Z1, &[Tile::new(Tile::Z1)]));
+    }
+
+    #[test]
+    fn test_half_suji_safety_between_no_suji_and_suji() {
+        // #406: the repro from the issue, a riichi against a 4p.
+        let state = CpuGameState::new();
+        let safety = |discards: &[Tile]| {
+            evaluate_safety_against_player(Tile::new(Tile::P4), discards, &state)
+        };
+        let none = safety(&[]);
+        let half = safety(&[Tile::new(Tile::P1)]);
+        let full = safety(&tiles(&[Tile::P1, Tile::P7]));
+        assert!(none < half && half < full, "{none} < {half} < {full}");
     }
 
     #[test]
