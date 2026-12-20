@@ -1999,3 +1999,47 @@ fn test_damaten_counts_extracted_north() {
         );
     }
 }
+
+#[test]
+fn test_last_discard_plays_genbutsu_without_a_draw_left() {
+    // #407: the hand from the issue. With 3 or 1 tiles left the CPU has no
+    // draw of its own left, so it discards the riichi player's genbutsu
+    // M9 instead of advancing a hand that cannot reach tenpai.
+    let hand = [
+        Tile::M3,
+        Tile::M7,
+        Tile::M8,
+        Tile::M9,
+        Tile::P2,
+        Tile::P3,
+        Tile::P4,
+        Tile::P8,
+        Tile::P8,
+        Tile::S3,
+        Tile::S4,
+        Tile::S7,
+        Tile::S8,
+    ]
+    .map(Tile::new)
+    .to_vec();
+
+    for remaining_tiles in [3, 1, 0] {
+        let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+        let mut client = CpuClient::new(config);
+        client.handle_event(&game_started_event(Wind::East, hand.clone()));
+        client.state.player_riichi[1] = true;
+        client.state.all_discards[1] = [Tile::M9, Tile::Z2, Tile::S1].map(Tile::new).to_vec();
+        let action = client.handle_event(&ServerEvent::TileDrawn {
+            tile: Tile::new(Tile::P5),
+            remaining_tiles,
+            can_tsumo: false,
+            can_riichi: false,
+            is_furiten: false,
+        });
+        assert_eq!(
+            discarded_tile(&action).map(|t| t.get()),
+            Some(Tile::M9),
+            "{remaining_tiles} left: {action:?}"
+        );
+    }
+}

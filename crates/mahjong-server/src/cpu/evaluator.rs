@@ -522,6 +522,7 @@ mod tests {
     #[test]
     fn test_evaluate_discards_weak_skips_acceptance_and_value() {
         let mut state = CpuGameState::new();
+        state.remaining_tiles = 40;
         state.my_hand = vec![
             Tile::new(Tile::M1),
             Tile::new(Tile::M2),
