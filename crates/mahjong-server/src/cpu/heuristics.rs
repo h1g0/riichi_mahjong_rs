@@ -21,6 +21,7 @@ use super::client::{CpuConfig, CpuLevel, is_yakuhai};
 use super::defense::ORPHAN_TYPES;
 use super::evaluator::{DiscardCandidate, estimate_hand_value, get_yakuhai_types};
 use super::state::CpuGameState;
+use super::yaku_route::yaku_shanten;
 
 /// Declares [`HeuristicGroup`] together with its `ALL` list, so a new
 /// group can never be missing from the list the tools iterate over.
@@ -92,6 +93,8 @@ heuristic_groups! {
     Mawashi,
     /// Never discard a dangerous tile as the last discard (#186).
     LastDiscard,
+    /// Build an open hand toward a tenpai that carries a yaku (#414).
+    OpenHandYaku,
     /// Always declare riichi on a tenpai with no yaku (#168).
     YakulessRiichi,
     /// Stay closed on a hand already worth mangan (#170).
@@ -221,6 +224,13 @@ pub const DISCARD_HEURISTICS: &[DiscardHeuristic] = &[
         min_level: CpuLevel::Normal,
         group: HeuristicGroup::LastDiscard,
         apply: last_discard_safety_bonus,
+    },
+    // #414: an open hand needs a yaku, not just tenpai (weak+).
+    DiscardHeuristic {
+        name: "open-hand-yaku",
+        min_level: CpuLevel::Weak,
+        group: HeuristicGroup::OpenHandYaku,
+        apply: open_hand_yaku_penalty,
     },
 ];
 
@@ -425,6 +435,29 @@ fn last_discard_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 
     }
 
     c.safety * 200.0
+}
+
+pub(crate) fn knob(name: &str, default: i32) -> i32 { std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default) }
+
+/// #414: ranks an open hand's discards by the distance to a tenpai that
+/// carries a yaku instead of the plain shanten.
+fn open_hand_yaku_penalty(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
+    let state = ctx.state;
+    if !ctx.attacking
+        || state.remaining_tiles as i32 <= knob("YR_LATE", 8)
+        || !state.my_melds().iter().any(|m| m.from != MeldFrom::Myself)
+    {
+        return 0.0;
+    }
+    let mut rest = state.my_hand.clone();
+    rest.extend(state.my_drawn);
+    if let Some(pos) = rest.iter().position(|t| *t == c.tile) {
+        rest.remove(pos);
+    }
+    let shanten = c.shanten.as_i32();
+    let extra = yaku_shanten(&rest, &state.my_melds_for_analysis(), state)
+        .map_or(4, |yaku| (yaku - shanten).min(4));
+    extra as f64 * -100.0
 }
 
 /// Counts blocks in the whole hand (drawn tile and melds included).
@@ -1350,7 +1383,7 @@ pub(crate) fn remaining_wait_count(remaining: &[Tile], melds: &[Meld], visible: 
 }
 
 /// Enumerates the waits of a 13-tile hand (melds included).
-fn waiting_tiles(remaining: &[Tile], melds: &[Meld]) -> Vec<TileType> {
+pub(crate) fn waiting_tiles(remaining: &[Tile], melds: &[Meld]) -> Vec<TileType> {
     (0..Tile::LEN as TileType)
         .filter(|&t| {
             let hand = Hand::new_with_melds(remaining.to_vec(), melds.to_vec(), Some(Tile::new(t)));
@@ -1362,7 +1395,7 @@ fn waiting_tiles(remaining: &[Tile], melds: &[Meld]) -> Vec<TileType> {
 /// Estimated han (dora included) of a hypothetical no-riichi ron win;
 /// `None` when the hand has no yaku and cannot ron. Ura dora and ippatsu
 /// are uncertain and excluded.
-fn estimate_ron_han(
+pub(crate) fn estimate_ron_han(
     state: &CpuGameState,
     remaining: &[Tile],
     melds: &[Meld],
@@ -1536,7 +1569,7 @@ fn is_cheap_distant_call(
 
 /// Builds the hand and melds after a pon; `None` when the hand lacks
 /// two matching tiles.
-fn hand_after_pon(state: &CpuGameState, called_tile: Tile) -> Option<(Vec<Tile>, Vec<Meld>)> {
+pub(crate) fn hand_after_pon(state: &CpuGameState, called_tile: Tile) -> Option<(Vec<Tile>, Vec<Meld>)> {
     let tt = called_tile.get();
     let mut remaining = state.my_hand.clone();
     let mut matching: Vec<Tile> = remaining
@@ -1568,7 +1601,7 @@ fn hand_after_pon(state: &CpuGameState, called_tile: Tile) -> Option<(Vec<Tile>,
 
 /// Builds the hand and melds after a chii; `None` when the hand lacks
 /// the two tiles.
-fn hand_after_chi(
+pub(crate) fn hand_after_chi(
     state: &CpuGameState,
     called_tile: Tile,
     hand_tiles: [Tile; 2],
@@ -1580,9 +1613,13 @@ fn hand_after_chi(
         chi_tiles.push(remaining.remove(pos));
     }
 
+    // Sorted like a real meld: the swap-calling rule reads its ends.
+    let mut tiles = vec![called_tile, chi_tiles[0], chi_tiles[1]];
+    tiles.sort();
+
     let mut melds = state.my_melds_for_analysis();
     melds.push(Meld {
-        tiles: vec![called_tile, chi_tiles[0], chi_tiles[1]],
+        tiles,
         category: MeldType::Chi,
         from: MeldFrom::Previous,
         called_tile: Some(called_tile),

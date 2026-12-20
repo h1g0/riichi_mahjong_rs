@@ -727,71 +727,43 @@ impl CpuClient {
         None
     }
 
-    /// Whether a pon would lower the shanten.
+    /// Whether a pon would bring the hand closer to tenpai.
     fn call_reduces_shanten_pon(&self, called_tile: Tile) -> bool {
-        // Existing melds must count on both sides, or the comparison
-        // is skewed.
-        let melds = self.state.my_melds_for_analysis();
-        let current_hand = Hand::new_with_melds(self.state.my_hand.clone(), melds.clone(), None);
-        let current_shanten = calc_shanten_number(&current_hand);
-
-        let tt = called_tile.get();
-        let mut remaining = self.state.my_hand.clone();
-        let mut removed = 0;
-        remaining.retain(|t| {
-            if t.get() == tt && removed < 2 {
-                removed += 1;
-                false
-            } else {
-                true
-            }
-        });
-
-        if removed < 2 {
-            return false;
-        }
-
-        let mut melds = melds;
-        melds.push(Meld {
-            tiles: vec![called_tile, called_tile, called_tile],
-            category: MeldType::Pon,
-            from: MeldFrom::Unknown,
-            called_tile: Some(called_tile),
-        });
-
-        let new_hand = Hand::new_with_melds(remaining, melds, None);
-        calc_shanten_number(&new_hand) < current_shanten
+        heuristics::hand_after_pon(&self.state, called_tile)
+            .is_some_and(|(hand, melds)| self.call_reduces_shanten(&hand, &melds))
     }
 
-    /// Whether a chii would lower the shanten.
+    /// Whether a chii would bring the hand closer to tenpai.
     fn call_reduces_shanten_chi(&self, called_tile: Tile, hand_tiles: [Tile; 2]) -> bool {
-        // Existing melds must count on both sides, or the comparison
-        // is skewed.
-        let melds = self.state.my_melds_for_analysis();
-        let current_hand = Hand::new_with_melds(self.state.my_hand.clone(), melds.clone(), None);
-        let current_shanten = calc_shanten_number(&current_hand);
+        heuristics::hand_after_chi(&self.state, called_tile, hand_tiles)
+            .is_some_and(|(hand, melds)| self.call_reduces_shanten(&hand, &melds))
+    }
 
-        // Remove the two hand tiles, matching red fives exactly.
-        let mut remaining = self.state.my_hand.clone();
-        let mut chi_tiles_for_meld = Vec::new();
-        for &target in &hand_tiles {
-            if let Some(pos) = remaining.iter().position(|t| *t == target) {
-                chi_tiles_for_meld.push(remaining.remove(pos));
-            } else {
-                return false;
-            }
+    /// Compares the shanten before a call with the best one left after the
+    /// discard that has to follow it.
+    ///
+    /// Judging the hand before that discard makes calling the CPU's own
+    /// winning tile look like progress: it completes the hand for a moment,
+    /// then falls back to tenpai (#424).
+    fn call_reduces_shanten(&self, hand_after: &[Tile], melds_after: &[Meld]) -> bool {
+        let mode = heuristics::knob("CALLM", 1);
+        if mode == 0 {
+            let b = calc_shanten_number(&Hand::new_with_melds(self.state.my_hand.clone(), self.state.my_melds_for_analysis(), None));
+            return calc_shanten_number(&Hand::new_with_melds(hand_after.to_vec(), melds_after.to_vec(), None)) < b;
         }
-
-        let mut melds = melds;
-        melds.push(Meld {
-            tiles: vec![called_tile, chi_tiles_for_meld[0], chi_tiles_for_meld[1]],
-            category: MeldType::Chi,
-            from: MeldFrom::Previous,
-            called_tile: Some(called_tile),
-        });
-
-        let new_hand = Hand::new_with_melds(remaining, melds, None);
-        calc_shanten_number(&new_hand) < current_shanten
+        let melds = self.state.my_melds_for_analysis();
+        let open = melds.iter().any(|m| m.from != MeldFrom::Myself);
+        let sh = |h: &[Tile], m: &[Meld], yaku: bool| -> i32 {
+            let s = calc_shanten_number(&Hand::new_with_melds(h.to_vec(), m.to_vec(), None)).as_i32();
+            if yaku { super::yaku_route::yaku_shanten(h, m, &self.state).map_or(s + 4, |y| y.min(s + 4)) } else { s }
+        };
+        let before = sh(&self.state.my_hand, &melds, mode == 2 && open || mode == 3 && open);
+        let forbidden = melds_after.last().map(Meld::forbidden_swap_tiles).unwrap_or_default();
+        (0..hand_after.len()).filter(|&i| !forbidden.contains(&hand_after[i].get())).any(|i| {
+            let mut r = hand_after.to_vec();
+            r.remove(i);
+            sh(&r, melds_after, mode == 2 && open || mode == 3) < before
+        })
     }
 }
 
