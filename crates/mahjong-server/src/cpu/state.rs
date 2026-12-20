@@ -447,6 +447,11 @@ impl CpuGameState {
             .min()
     }
 
+    /// North tiles the CPU has extracted as pei dora.
+    pub fn my_pei_count(&self) -> u32 {
+        u32::from(self.pei_counts[Self::wind_to_index(self.my_seat_wind)])
+    }
+
     pub fn my_melds(&self) -> &[Meld] {
         &self.player_melds[Self::wind_to_index(self.my_seat_wind)]
     }
