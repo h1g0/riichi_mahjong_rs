@@ -1050,6 +1050,16 @@ fn test_is_far_behind() {
     // Last place, 8000+ behind.
     state.scores = [17000, 27000, 28000, 28000];
     assert!(is_far_behind(&state));
+
+    // The same standing with three players: the dummy seat's zero must not
+    // take last place away (#421).
+    state.three_player = true;
+    state.scores = [33000, 45000, 37000, 0];
+    assert!(is_far_behind(&state));
+
+    // Second of three, 12000 behind.
+    state.scores = [33000, 45000, 32000, 0];
+    assert!(!is_far_behind(&state));
 }
 
 #[test]

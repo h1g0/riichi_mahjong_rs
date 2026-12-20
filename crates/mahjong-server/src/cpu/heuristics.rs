@@ -831,18 +831,12 @@ fn kokushi_route_viable(state: &CpuGameState, all_tiles: &[Tile]) -> bool {
     orphans <= best_other && best_other.as_i32() >= 5
 }
 
-/// Whether we are far behind (#159): last place, or 16000+ points off
-/// the lead — situations where chasing a yakuman gains value.
+/// Whether we are far behind (#159): last place and 8000+ points off the
+/// lead, or 16000+ off it from any place — situations where chasing a
+/// yakuman gains value.
 pub(crate) fn is_far_behind(state: &CpuGameState) -> bool {
-    let my_idx = CpuGameState::wind_to_index(state.my_seat_wind);
-    let my_score = state.scores[my_idx];
-    let top = *state.scores.iter().max().unwrap_or(&my_score);
-    let is_last = state
-        .scores
-        .iter()
-        .enumerate()
-        .all(|(i, &s)| i == my_idx || s >= my_score);
-    (top - my_score) >= 16000 || (is_last && top - my_score >= 8000)
+    let gap = state.gap_to_leader();
+    gap >= 16000 || (state.is_last() && gap >= 8000)
 }
 
 /// Whether a pair is "stiff" (#156): honours, terminals, or isolated

@@ -98,7 +98,7 @@ pub enum ServerEvent {
         seat_wind: Wind,
         /// This client's starting hand
         hand: Vec<Tile>,
-        /// Starting scores
+        /// Starting scores in seat order, as in every event with scores
         scores: [i32; 4],
         /// Round wind
         round_wind: Wind,
@@ -106,8 +106,9 @@ pub enum ServerEvent {
         dora_indicators: Vec<Tile>,
         /// Hand number, 0-based (East 1 = 0, East 2 = 1, ...)
         round_number: usize,
-        /// Hands in the whole game (East-only = 4, hanchan = 8);
-        /// used to detect the final hand
+        /// Scheduled hands in the game (East-only = 4, hanchan = 8; 3 and
+        /// 6 with three players); used to detect the final hand. An
+        /// extension does not count, so `round_number` can pass it.
         total_rounds: usize,
         /// Continuance counter (honba / 本場)
         honba: usize,

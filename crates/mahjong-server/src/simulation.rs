@@ -318,6 +318,7 @@ fn run_games<O: EventObserver>(
             CpuClient::new_with_rules(
                 config.cpu_configs[config_for_seat[seat]].clone(),
                 &config.game_settings.rules,
+                seat,
             )
         });
 

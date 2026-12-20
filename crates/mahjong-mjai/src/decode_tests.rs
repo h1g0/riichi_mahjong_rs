@@ -199,6 +199,29 @@ fn seat_winds_invert_the_encoders_mapping() {
 }
 
 #[test]
+fn the_assumed_length_is_two_winds_for_any_player_count() {
+    // #413: three players were given a four-player hand count, so the final
+    // hand never came.
+    for (players, expected) in [(4, 8), (3, 6)] {
+        let mut decoder = MjaiDecoder::new(0);
+        let started = decoder.decode(&MjaiEvent::StartKyoku {
+            bakaze: Wind::East,
+            kyoku: 1,
+            honba: 0,
+            kyotaku: 0,
+            oya: 0,
+            dora_marker: Tile::new(Tile::P1),
+            scores: vec![25000; players],
+            tehais: vec![Vec::new(); players],
+        });
+        let ServerEvent::GameStarted { total_rounds, .. } = &started[0] else {
+            panic!("expected a hand to start");
+        };
+        assert_eq!(*total_rounds, expected, "{players} players");
+    }
+}
+
+#[test]
 fn riichi_takes_the_deposit_when_it_is_declared() {
     // The server deducts on declaration, not on acceptance, so the decoder has
     // to do the same or the scores disagree for the rest of the hand.

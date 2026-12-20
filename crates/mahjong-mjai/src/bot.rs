@@ -162,7 +162,7 @@ impl MjaiBot {
         self.seat = Some(Seat {
             actor,
             decoder: MjaiDecoder::with_settings(actor, self.settings.clone()),
-            cpu: CpuClient::new_with_rules(self.config.clone(), &self.settings),
+            cpu: CpuClient::new_with_rules(self.config.clone(), &self.settings, actor),
         });
     }
 
