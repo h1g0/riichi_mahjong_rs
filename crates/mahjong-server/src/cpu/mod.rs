@@ -10,3 +10,4 @@ pub mod evaluator;
 pub mod heuristics;
 pub mod personalities;
 pub mod state;
+mod yaku_route;

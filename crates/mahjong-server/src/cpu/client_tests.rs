@@ -1840,3 +1840,106 @@ fn test_shuffle_cpu_configs_respects_slice_bounds() {
         assert_eq!(configs[2].personality, CpuPersonality::HighValue);
     }
 }
+
+fn chi_meld(tiles: [u32; 3]) -> Meld {
+    Meld {
+        tiles: tiles.iter().map(|&t| Tile::new(t)).collect(),
+        category: MeldType::Chi,
+        from: MeldFrom::Previous,
+        called_tile: Some(Tile::new(tiles[0])),
+    }
+}
+
+#[test]
+fn test_open_hand_keeps_tanyao_over_yakuless_tenpai() {
+    // #414: after an S567 chii, discarding M5 completes M123 and reaches
+    // tenpai, but the M1 kills All Simples and the hand cannot win.
+    // Discarding M1 keeps an All Simples 1-shanten.
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let mut client = CpuClient::new(config);
+    client.handle_event(&game_started_event(
+        Wind::East,
+        [
+            Tile::M2,
+            Tile::M3,
+            Tile::M5,
+            Tile::P4,
+            Tile::P5,
+            Tile::P6,
+            Tile::P8,
+            Tile::P8,
+            Tile::S3,
+            Tile::S4,
+        ]
+        .map(Tile::new)
+        .to_vec(),
+    ));
+    client.state.player_melds[0] = vec![chi_meld([Tile::S5, Tile::S6, Tile::S7])];
+
+    let action = client.handle_event(&draw_event(Tile::M1));
+
+    // The drawn M1 goes out as a tsumogiri.
+    assert!(
+        matches!(action, Some(ClientAction::Discard { tile: None })),
+        "M1 should go to keep All Simples, got {action:?}"
+    );
+}
+
+#[test]
+fn test_open_tenpai_does_not_call_own_winning_tile() {
+    // #424: an open tenpai waiting on M9/Z3. Calling M9 completes the
+    // hand only until the discard that must follow, which returns to
+    // tenpai: no progress.
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let mut client = CpuClient::new(config);
+    client.handle_event(&game_started_event(
+        Wind::East,
+        [
+            Tile::M2,
+            Tile::M3,
+            Tile::M4,
+            Tile::S5,
+            Tile::S6,
+            Tile::S7,
+            Tile::M9,
+            Tile::M9,
+            Tile::Z3,
+            Tile::Z3,
+        ]
+        .map(Tile::new)
+        .to_vec(),
+    ));
+    client.state.player_melds[0] = vec![chi_meld([Tile::P2, Tile::P3, Tile::P4])];
+
+    assert!(!client.call_reduces_shanten_pon(Tile::new(Tile::M9)));
+}
+
+#[test]
+fn test_call_toward_tenpai_still_counts_as_progress() {
+    // #424: the discard after a call is counted, so a pon that takes a
+    // 1-shanten hand to tenpai still counts as progress.
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let mut client = CpuClient::new(config);
+    client.handle_event(&game_started_event(
+        Wind::East,
+        [
+            Tile::Z5,
+            Tile::Z5,
+            Tile::M1,
+            Tile::M2,
+            Tile::M3,
+            Tile::P4,
+            Tile::P5,
+            Tile::P6,
+            Tile::S7,
+            Tile::S8,
+            Tile::S9,
+            Tile::Z2,
+            Tile::Z3,
+        ]
+        .map(Tile::new)
+        .to_vec(),
+    ));
+
+    assert!(client.call_reduces_shanten_pon(Tile::new(Tile::Z5)));
+}
