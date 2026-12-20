@@ -44,6 +44,10 @@ pub struct CpuGameState {
     called_discards: Vec<Tile>,
     /// Riichi state per player
     pub player_riichi: [bool; 4],
+    /// Tiles discarded by others after each player's riichi, indexed by
+    /// wind. The riichi player let them pass, so they are furiten on them
+    /// and these tiles are as safe as their own discards (#405).
+    pub passed_after_riichi: [Vec<Tile>; 4],
     /// Melds per player
     pub player_melds: [Vec<Meld>; 4],
     /// Dora indicators
@@ -104,6 +108,7 @@ impl CpuGameState {
             is_furiten: false,
             scores: [0; 4],
             all_discards: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            passed_after_riichi: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
             called_discards: Vec::new(),
             player_riichi: [false; 4],
             player_melds: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
@@ -187,6 +192,7 @@ impl CpuGameState {
                 self.all_discards = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
                 self.called_discards.clear();
                 self.player_riichi = [false; 4];
+                self.passed_after_riichi = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
                 self.player_melds = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
                 self.dora_indicators = dora_indicators.clone();
                 self.round_wind = *round_wind;
@@ -238,6 +244,11 @@ impl CpuGameState {
             } => {
                 let idx = Self::wind_to_index(*player);
                 self.all_discards[idx].push(*tile);
+                for riichi in 0..4 {
+                    if riichi != idx && self.player_riichi[riichi] {
+                        self.passed_after_riichi[riichi].push(*tile);
+                    }
+                }
 
                 if *player == self.my_seat_wind {
                     if *is_tsumogiri {
