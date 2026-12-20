@@ -4,7 +4,7 @@
 
 use mahjong_core::hand::Hand;
 use mahjong_core::hand_info::hand_analyzer::{ShantenNumber, calc_shanten_number};
-use mahjong_core::hand_info::meld::Meld;
+use mahjong_core::hand_info::meld::{Meld, MeldFrom};
 use mahjong_core::tile::{Tile, TileType, Wind, dora_indicator_to_dora_in};
 
 use super::client::CpuConfig;
@@ -65,7 +65,7 @@ pub fn evaluate_discards(state: &CpuGameState, config: &CpuConfig) -> Vec<Discar
         };
 
         let estimated_value = if config.level.uses_value_estimation() {
-            estimate_hand_value(&remaining, state)
+            estimate_hand_value(&remaining, state.my_melds(), state)
         } else {
             0.0
         };
@@ -122,39 +122,60 @@ fn count_acceptance(
 }
 
 /// Rough estimate of the hand's value.
-pub(crate) fn estimate_hand_value(hand_tiles: &[Tile], state: &CpuGameState) -> f64 {
-    let mut value = 0.0;
+///
+/// `hand_tiles` is the concealed part; `melds` count too, quads as four
+/// tiles, together with the CPU's extracted North tiles (#423, #422).
+pub(crate) fn estimate_hand_value(
+    hand_tiles: &[Tile],
+    melds: &[Meld],
+    state: &CpuGameState,
+) -> f64 {
+    let meld_tiles: Vec<Tile> = melds.iter().flat_map(Meld::expanded_tiles).collect();
+    let all_tiles = || hand_tiles.iter().chain(&meld_tiles);
 
-    let dora_count = count_dora_in_hand(hand_tiles, &state.dora_indicators, state.three_player);
-    value += dora_count as f64 * 2.0;
+    let mut value = count_dora(all_tiles(), state) as f64 * 2.0;
+    value += pei_dora_count(state) as f64 * 2.0;
 
-    let red_count = hand_tiles.iter().filter(|t| t.is_red_dora()).count();
-    value += red_count as f64 * 2.0;
-
-    let yakuhai_types = get_yakuhai_types(state.my_seat_wind, state.round_wind);
-    for &yh in &yakuhai_types {
-        let count = hand_tiles.iter().filter(|t| t.get() == yh).count();
+    for yh in get_yakuhai_types(state.my_seat_wind, state.round_wind) {
+        let count = all_tiles().filter(|t| t.get() == yh).count();
         if count >= 2 {
             value += count as f64 * 1.5;
         }
     }
 
-    let all_tanyao = hand_tiles.iter().all(|t| !t.is_1_9_honour());
-    if all_tanyao {
+    let open = melds.iter().any(|m| m.from != MeldFrom::Myself);
+    let all_simples = all_tiles().all(|t| !t.is_1_9_honour());
+    if all_simples && (!open || state.opened_all_inside) {
         value += 1.5;
     }
 
     value
 }
 
-/// Counts dora in the hand.
-fn count_dora_in_hand(hand_tiles: &[Tile], dora_indicators: &[Tile], three_player: bool) -> u32 {
-    let mut count = 0u32;
-    for indicator in dora_indicators {
-        let dora_type = dora_indicator_to_dora_in(indicator.get(), three_player);
-        count += hand_tiles.iter().filter(|t| t.get() == dora_type).count() as u32;
-    }
-    count
+/// Counts indicator dora and red fives among `tiles`.
+pub(crate) fn count_dora<'a>(
+    tiles: impl IntoIterator<Item = &'a Tile>,
+    state: &CpuGameState,
+) -> u32 {
+    let dora_types: Vec<TileType> = state
+        .dora_indicators
+        .iter()
+        .map(|indicator| dora_indicator_to_dora_in(indicator.get(), state.three_player))
+        .collect();
+    tiles
+        .into_iter()
+        .map(|t| {
+            u32::from(t.is_red_dora()) + dora_types.iter().filter(|&&d| d == t.get()).count() as u32
+        })
+        .sum()
+}
+
+/// Dora the CPU already holds in extracted North tiles: one han each, plus
+/// one for every indicator that points at North (#422).
+pub(crate) fn pei_dora_count(state: &CpuGameState) -> u32 {
+    let pei = state.my_pei_count();
+    let north = Tile::new(Tile::Z4);
+    pei * (1 + count_dora([&north], state))
 }
 
 /// Tile kinds that count as value honours (yakuhai) for this seat.
@@ -312,32 +333,38 @@ mod tests {
         );
     }
 
-    // --- count_dora_in_hand ---
+    // --- count_dora ---
+
+    fn state_with_indicators(indicators: Vec<Tile>) -> CpuGameState {
+        let mut state = CpuGameState::new();
+        state.dora_indicators = indicators;
+        state
+    }
 
     #[test]
-    fn test_count_dora_in_hand() {
+    fn test_count_dora() {
         let hand = vec![
             Tile::new(Tile::M2),
             Tile::new(Tile::M2),
             Tile::new(Tile::M3),
         ];
         let indicators = vec![Tile::new(Tile::M1)]; // dora is 2m
-        assert_eq!(count_dora_in_hand(&hand, &indicators, false), 2);
+        assert_eq!(count_dora(&hand, &state_with_indicators(indicators)), 2);
     }
 
     #[test]
-    fn test_count_dora_in_hand_no_dora() {
+    fn test_count_dora_no_dora() {
         let hand = vec![Tile::new(Tile::M3), Tile::new(Tile::P5)];
         let indicators = vec![Tile::new(Tile::M1)]; // dora is 2m
-        assert_eq!(count_dora_in_hand(&hand, &indicators, false), 0);
+        assert_eq!(count_dora(&hand, &state_with_indicators(indicators)), 0);
     }
 
     #[test]
-    fn test_count_dora_in_hand_multiple_indicators() {
+    fn test_count_dora_multiple_indicators() {
         let hand = vec![Tile::new(Tile::M2), Tile::new(Tile::P3)];
         // Indicators 1m (dora 2m) and 2p (dora 3p).
         let indicators = vec![Tile::new(Tile::M1), Tile::new(Tile::P2)];
-        assert_eq!(count_dora_in_hand(&hand, &indicators, false), 2);
+        assert_eq!(count_dora(&hand, &state_with_indicators(indicators)), 2);
     }
 
     // --- get_yakuhai_types ---
@@ -382,7 +409,7 @@ mod tests {
         let mut state = CpuGameState::new();
         state.dora_indicators = vec![Tile::new(Tile::M1)];
         let hand = vec![Tile::new(Tile::M2), Tile::new(Tile::M2)];
-        let value = estimate_hand_value(&hand, &state);
+        let value = estimate_hand_value(&hand, &[], &state);
         assert!(value >= 4.0); // two dora x 2.0
     }
 
@@ -390,7 +417,7 @@ mod tests {
     fn test_estimate_hand_value_with_red_dora() {
         let state = CpuGameState::new();
         let hand = vec![Tile::new_red(Tile::M5)];
-        let value = estimate_hand_value(&hand, &state);
+        let value = estimate_hand_value(&hand, &[], &state);
         assert!(value >= 2.0);
     }
 
@@ -404,7 +431,7 @@ mod tests {
             Tile::new(Tile::P5),
             Tile::new(Tile::S6),
         ];
-        let value_tanyao = estimate_hand_value(&hand, &state);
+        let value_tanyao = estimate_hand_value(&hand, &[], &state);
         // Compared against the same hand with a terminal mixed in.
         let hand_nontanyao = vec![
             Tile::new(Tile::M1),
@@ -413,7 +440,7 @@ mod tests {
             Tile::new(Tile::P5),
             Tile::new(Tile::S6),
         ];
-        let value_non = estimate_hand_value(&hand_nontanyao, &state);
+        let value_non = estimate_hand_value(&hand_nontanyao, &[], &state);
         assert!(value_tanyao > value_non);
     }
 
@@ -423,7 +450,7 @@ mod tests {
         state.my_seat_wind = Wind::East;
         state.round_wind = Wind::East;
         let hand = vec![Tile::new(Tile::Z1), Tile::new(Tile::Z1)];
-        let value = estimate_hand_value(&hand, &state);
+        let value = estimate_hand_value(&hand, &[], &state);
         assert!(value > 0.0);
     }
 

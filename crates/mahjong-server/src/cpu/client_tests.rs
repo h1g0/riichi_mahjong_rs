@@ -1943,3 +1943,59 @@ fn test_call_toward_tenpai_still_counts_as_progress() {
 
     assert!(client.call_reduces_shanten_pon(Tile::new(Tile::Z5)));
 }
+
+#[test]
+fn test_damaten_counts_extracted_north() {
+    // #422: an All Simples + Pinfu tenpai in a three-player game. With no
+    // North extracted it is worth 2 han and declares riichi; four
+    // extracted Norths make it a haneman, which stays damaten (#170).
+    let hand = [
+        Tile::P2,
+        Tile::P3,
+        Tile::P4,
+        Tile::P5,
+        Tile::P6,
+        Tile::P7,
+        Tile::S2,
+        Tile::S3,
+        Tile::S4,
+        Tile::S5,
+        Tile::S5,
+        Tile::S6,
+        Tile::S7,
+    ]
+    .map(Tile::new)
+    .to_vec();
+    let draw = ServerEvent::TileDrawn {
+        tile: Tile::new(Tile::Z3),
+        remaining_tiles: 40,
+        can_tsumo: false,
+        can_riichi: true,
+        is_furiten: false,
+    };
+
+    for (pei, riichi) in [(0, true), (4, false)] {
+        let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+        let mut client = CpuClient::new(config);
+        client.handle_event(&ServerEvent::GameStarted {
+            seat_wind: Wind::South,
+            hand: hand.clone(),
+            scores: [35000, 35000, 35000, 0],
+            round_wind: Wind::East,
+            dora_indicators: vec![Tile::new(Tile::Z7)],
+            round_number: 0,
+            total_rounds: 3,
+            honba: 0,
+            riichi_sticks: 0,
+            three_player: true,
+            nuki_dora: true,
+        });
+        client.state.pei_counts[1] = pei;
+        let action = client.handle_event(&draw);
+        assert_eq!(
+            matches!(action, Some(ClientAction::Riichi { .. })),
+            riichi,
+            "{pei} North extracted: {action:?}"
+        );
+    }
+}
