@@ -448,6 +448,19 @@ impl CpuGameState {
         self.active_scores().iter().copied().fold(my, i32::max) - my
     }
 
+    /// Points by which we lead the best other player; zero or negative
+    /// when not leading alone.
+    pub fn lead_over_next(&self) -> i32 {
+        let my_idx = Self::wind_to_index(self.my_seat_wind);
+        let my = self.my_score();
+        let best_other = (0..self.player_count())
+            .filter(|&i| i != my_idx)
+            .map(|i| self.scores[i])
+            .max()
+            .unwrap_or(my);
+        my - best_other
+    }
+
     /// Minimum points needed to climb one place; None when leading.
     pub fn gap_to_next_rank(&self) -> Option<i32> {
         let my = self.my_score();

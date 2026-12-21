@@ -2448,3 +2448,204 @@ fn test_extracted_north_is_a_value_element_for_calls() {
     state.pei_counts[1] = 1;
     assert!(!is_cheap_distant_call(&state, &hand, &melds, false, true));
 }
+
+// --- Push/fold refinements (#415, #426, #427, #431) ---
+
+/// South with a 5-6-7s chi, against a West riichi.
+fn open_tenpai_state(hand: &[u32], drawn: u32) -> CpuGameState {
+    let mut state = riichi_state(hand, drawn);
+    state.my_seat_wind = Wind::South;
+    state.player_melds[1] = vec![chi_meld(Tile::S5)];
+    state.player_riichi[2] = true;
+    state
+}
+
+#[test]
+fn test_judge_push_counts_only_open_waits_with_a_yaku() {
+    // #426: an open hand cannot win on a wait without a yaku.
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let judge = |state: &CpuGameState| {
+        judge_push(
+            &CallContext {
+                state,
+                config: &config,
+            },
+            1,
+        )
+    };
+
+    // The hand from the issue: no yaku on the 1-4s wait.
+    let no_yaku = [
+        Tile::M1,
+        Tile::M2,
+        Tile::M3,
+        Tile::P4,
+        Tile::P5,
+        Tile::P6,
+        Tile::S2,
+        Tile::S3,
+        Tile::Z4,
+        Tile::Z4,
+    ];
+    assert_eq!(
+        judge(&open_tenpai_state(&no_yaku, Tile::M5)),
+        PushJudgement::Fold
+    );
+
+    // Only 4s completes tanyao: four winning tiles are a bad shape.
+    let partial = [
+        Tile::M2,
+        Tile::M3,
+        Tile::M4,
+        Tile::P4,
+        Tile::P5,
+        Tile::P6,
+        Tile::P8,
+        Tile::P8,
+        Tile::S2,
+        Tile::S3,
+    ];
+    assert_eq!(
+        judge(&open_tenpai_state(&partial, Tile::Z1)),
+        PushJudgement::Fold
+    );
+
+    // Tanyao on both waits: a good shape pushes a single riichi.
+    let mut tanyao = partial;
+    tanyao[8] = Tile::S3;
+    tanyao[9] = Tile::S4;
+    assert_eq!(
+        judge(&open_tenpai_state(&tanyao, Tile::Z1)),
+        PushJudgement::Push
+    );
+
+    // A closed hand without a yaku can still win by declaring riichi.
+    let mut closed = no_yaku.to_vec();
+    closed.extend([Tile::S5, Tile::S6, Tile::S7]);
+    let mut state = riichi_state(&closed, Tile::M5);
+    state.my_seat_wind = Wind::South;
+    state.player_riichi[2] = true;
+    assert_eq!(judge(&state), PushJudgement::Push);
+}
+
+#[test]
+fn test_judge_push_leader_folds_only_with_a_lead() {
+    // #431: the four cases from the issue, then the 4,000-point
+    // threshold; a tanyao-pinfu 5-8s wait.
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let hand = [
+        Tile::M2,
+        Tile::M3,
+        Tile::M4,
+        Tile::P2,
+        Tile::P3,
+        Tile::P4,
+        Tile::P4,
+        Tile::P5,
+        Tile::P6,
+        Tile::S2,
+        Tile::S2,
+        Tile::S6,
+        Tile::S7,
+    ];
+    let cases = [
+        // South 1, second by 100
+        (4, [25000, 30000, 30100, 14900], PushJudgement::Push),
+        // East 4, top by 100
+        (3, [25000, 30100, 30000, 14900], PushJudgement::Push),
+        // South 1, top by 100
+        (4, [25000, 30100, 30000, 14900], PushJudgement::Push),
+        // South 1, top by 20,000
+        (4, [20000, 45000, 25000, 10000], PushJudgement::Fold),
+        // South 1, top by exactly the threshold, and just below it
+        (4, [25000, 30000, 26000, 19000], PushJudgement::Fold),
+        (4, [25000, 30000, 26100, 18900], PushJudgement::Push),
+    ];
+    for (round_number, scores, expected) in cases {
+        let mut state = riichi_state(&hand, Tile::M5);
+        state.my_seat_wind = Wind::South;
+        state.player_riichi[2] = true;
+        state.total_rounds = 8;
+        state.round_number = round_number;
+        state.round_wind = if round_number < 4 {
+            Wind::East
+        } else {
+            Wind::South
+        };
+        state.scores = scores;
+        let ctx = CallContext {
+            state: &state,
+            config: &config,
+        };
+        assert_eq!(
+            judge_push(&ctx, 1),
+            expected,
+            "round {round_number}, scores {scores:?}"
+        );
+    }
+}
+
+#[test]
+fn test_push_safety_counts_only_while_pushing_into_a_threat() {
+    // #427: safety breaks ties while pushing, but never outweighs a
+    // shanten step (100).
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    let mut state = CpuGameState::new();
+    state.my_seat_wind = Wind::South;
+    let genbutsu = DiscardCandidate {
+        safety: 1.0,
+        ..make_candidate(Tile::M5)
+    };
+    let dangerous = DiscardCandidate {
+        safety: 0.0,
+        ..make_candidate(Tile::M5)
+    };
+
+    // No threat: nothing to weigh.
+    assert_eq!(
+        push_safety_bonus(&attack_ctx(&state, &config), &genbutsu),
+        0.0
+    );
+
+    state.player_riichi[2] = true;
+    let ctx = attack_ctx(&state, &config);
+    let gain = push_safety_bonus(&ctx, &genbutsu) - push_safety_bonus(&ctx, &dangerous);
+    assert!(gain > 0.0 && gain < 100.0, "gain {gain}");
+
+    // Folding weighs safety elsewhere (#173).
+    let folding = DiscardContext {
+        attacking: false,
+        ..attack_ctx(&state, &config)
+    };
+    assert_eq!(push_safety_bonus(&folding, &genbutsu), 0.0);
+
+    // A flush sign without a riichi is a threat too (#415).
+    let mut state = CpuGameState::new();
+    state.my_seat_wind = Wind::South;
+    state.player_melds[2] = vec![chi_meld(Tile::P1), chi_meld(Tile::P4)];
+    state.all_discards[2] = tiles(&[Tile::M1, Tile::S9, Tile::M8, Tile::S2, Tile::M3, Tile::S5]);
+    assert!(push_safety_bonus(&attack_ctx(&state, &config), &genbutsu) > 0.0);
+}
+
+#[test]
+fn test_yakuman_guard_keeps_the_third_live_dragon() {
+    // #415: West has called White and Green; a live Red feeds Big Dragons.
+    let config = CpuConfig::new(CpuLevel::Weak, CpuPersonality::Balanced);
+    let mut state = CpuGameState::new();
+    state.my_seat_wind = Wind::South;
+    state.player_melds[2] = vec![pon_meld(Tile::Z5), pon_meld(Tile::Z6)];
+    let ctx = attack_ctx(&state, &config);
+    let red = candidate_from(&ONE_SHANTEN_AFTER, Tile::Z7, 0.05);
+    assert_eq!(yakuman_guard_penalty(&ctx, &red), -YAKUMAN_FEED_PENALTY);
+
+    // A tile that keeps tenpai may still go out.
+    let red_for_tenpai = candidate_from(&TENPAI_AFTER, Tile::Z7, 0.05);
+    assert_eq!(yakuman_guard_penalty(&ctx, &red_for_tenpai), 0.0);
+
+    // Neither a seen Red nor a number tile is guarded.
+    let number = candidate_from(&ONE_SHANTEN_AFTER, Tile::M9, 0.5);
+    assert_eq!(yakuman_guard_penalty(&ctx, &number), 0.0);
+    state.all_discards[3] = tiles(&[Tile::Z7]);
+    let ctx = attack_ctx(&state, &config);
+    assert_eq!(yakuman_guard_penalty(&ctx, &red), 0.0);
+}

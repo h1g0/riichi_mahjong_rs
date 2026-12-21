@@ -256,6 +256,33 @@ fn flush_suit_sign(melds: &[Meld], discards: &[Tile]) -> Option<usize> {
     suspected.then_some(suit)
 }
 
+/// Whether any opponent shows a threat (#427): a riichi, or with
+/// [`HeuristicGroup::ThreatMelds`] melds that suggest tenpai, a flush or a
+/// yakuman.
+pub(crate) fn any_threat(state: &CpuGameState, config: &CpuConfig) -> bool {
+    let my_idx = CpuGameState::wind_to_index(state.my_seat_wind);
+    (0..state.player_count())
+        .filter(|&i| i != my_idx)
+        .any(|i| assess_threat(state, i, config).is_some())
+}
+
+/// Whether the tile is a live honour that an opponent showing Big Dragons
+/// or Big/Little Winds signs may be waiting on (#182, #415).
+pub(crate) fn feeds_yakuman(tile: Tile, state: &CpuGameState, config: &CpuConfig) -> bool {
+    let tt = tile.get();
+    if tt < 27 || publicly_visible(state, tt) > 0 {
+        return false;
+    }
+    let my_idx = CpuGameState::wind_to_index(state.my_seat_wind);
+    (0..state.player_count())
+        .filter(|&i| i != my_idx)
+        .filter_map(|i| assess_threat(state, i, config))
+        .any(|threat| {
+            (threat.dragon_alert && (Tile::Z5..=Tile::Z7).contains(&tt))
+                || (threat.wind_alert && (Tile::Z1..=Tile::Z4).contains(&tt))
+        })
+}
+
 /// Counts publicly visible copies, excluding our own hand and drawn tile.
 ///
 /// Used to detect live tiles (ones opponents have seen nothing of).
