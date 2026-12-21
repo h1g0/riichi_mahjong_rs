@@ -154,8 +154,9 @@ heuristic_groups! {
     /// In the final hand, decide riichi by the placement a win reaches
     /// (#428). Off by default.
     FinalRoundRiichi,
-    /// Far behind, weigh hand value more in discards, and from the second
-    /// half pass on cheap calls (#430). Off by default.
+    /// Far behind, weigh hand value more in discards (strong), and from
+    /// the second half pass on cheap calls (normal+) (#430). Off by
+    /// default.
     FarBehindValue,
 }
 
@@ -315,10 +316,11 @@ pub const DISCARD_HEURISTICS: &[DiscardHeuristic] = &[
         group: HeuristicGroup::KeepSafeTile,
         apply: keep_safe_tile_penalty,
     },
-    // #430: far behind, keep the value (normal+, off by default).
+    // #430: far behind, keep the value (off by default). Strong only, as
+    // only Strong estimates the hand value it weighs.
     DiscardHeuristic {
         name: "far-behind-value",
-        min_level: CpuLevel::Normal,
+        min_level: CpuLevel::Strong,
         group: HeuristicGroup::FarBehindValue,
         apply: far_behind_value_bonus,
     },
