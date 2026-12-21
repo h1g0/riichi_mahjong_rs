@@ -17,6 +17,13 @@
 //! play, switching off one alone shows little; `--base Mawashi Keishiki`
 //! measures Keishiki on a CPU that lacks Mawashi (#410).
 //!
+//! Besides group names, `calls=<style>` sets how a CPU calls, whatever its
+//! personality (#403): `closed`, `value` (value-honour pons only), `closer`
+//! (every call that brings tenpai closer) or `wider` (also calls that keep
+//! the distance but leave more tiles to draw). `calls=closed` plays a CPU
+//! that never calls against the full one; `--base calls=value calls=closed`
+//! plays two call styles against each other.
+//!
 //! One tab-separated line is printed per group. `d_rank` is X's average
 //! placement minus F's, positive when the group helps; `d_score` is X's
 //! average final score minus F's; each is followed by its standard error
@@ -27,13 +34,13 @@ use std::process::ExitCode;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use mahjong_server::cpu::client::{CpuConfig, CpuLevel, CpuPersonality};
+use mahjong_server::cpu::client::{CallStyle, CpuConfig, CpuLevel, CpuPersonality};
 use mahjong_server::cpu::heuristics::HeuristicGroup;
 use mahjong_server::simulation::{CpuStats, SimulationConfig, SimulationStats, run_simulation};
 use mahjong_server::table::GameSettings;
 
 const USAGE: &str = "usage: heuristic_ablation <pairs> <seed> <threads> [--base <groups>] <groups>...\n\
-groups: aa, all, or HeuristicGroup names joined with +";
+groups: aa, all, or HeuristicGroup names and calls=<closed|value|closer|wider> joined with +";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -54,11 +61,11 @@ fn main() -> ExitCode {
     let mut names = &args[3..];
     let mut base = None;
     if names.first().is_some_and(|a| a == "--base") {
-        let Some(groups) = names.get(1).and_then(|spec| parse_groups(spec)) else {
+        let Some(changes) = names.get(1).and_then(|spec| parse_changes(spec)) else {
             eprintln!("unknown base groups\n{USAGE}");
             return ExitCode::from(2);
         };
-        full = without_groups(full, &groups);
+        full = apply_changes(full, &changes);
         base = Some(&names[1]);
         names = &names[2..];
     }
@@ -99,27 +106,45 @@ fn ablated_config(full: &CpuConfig, name: &str) -> Option<CpuConfig> {
     match name {
         "aa" => Some(full.clone()),
         "all" => Some(full.clone().without_heuristics()),
-        _ => parse_groups(name).map(|groups| without_groups(full.clone(), &groups)),
+        _ => parse_changes(name).map(|changes| apply_changes(full.clone(), &changes)),
     }
 }
 
-/// The groups named in `spec`, joined with `+`, or `None` if any name is
+/// One change to a CPU: a group switched off, or a call style.
+enum Change {
+    Without(HeuristicGroup),
+    Calls(CallStyle),
+}
+
+/// The changes named in `spec`, joined with `+`, or `None` if any is
 /// unknown.
-fn parse_groups(spec: &str) -> Option<Vec<HeuristicGroup>> {
+fn parse_changes(spec: &str) -> Option<Vec<Change>> {
     spec.split('+')
         .map(|name| {
+            if let Some(style) = name.strip_prefix("calls=") {
+                return match style {
+                    "closed" => Some(CallStyle::Closed),
+                    "value" => Some(CallStyle::ValueHonours),
+                    "closer" => Some(CallStyle::Closer),
+                    "wider" => Some(CallStyle::Wider),
+                    _ => None,
+                }
+                .map(Change::Calls);
+            }
             HeuristicGroup::ALL
                 .iter()
                 .copied()
                 .find(|group| format!("{group:?}") == name)
+                .map(Change::Without)
         })
         .collect()
 }
 
-fn without_groups(config: CpuConfig, groups: &[HeuristicGroup]) -> CpuConfig {
-    groups
-        .iter()
-        .fold(config, |config, &group| config.without_group(group))
+fn apply_changes(config: CpuConfig, changes: &[Change]) -> CpuConfig {
+    changes.iter().fold(config, |config, change| match *change {
+        Change::Without(group) => config.without_group(group),
+        Change::Calls(style) => config.with_call_style(style),
+    })
 }
 
 /// SplitMix64, spreading consecutive pair numbers over unrelated walls.

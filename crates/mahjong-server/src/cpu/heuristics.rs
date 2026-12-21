@@ -1298,7 +1298,7 @@ fn one_shanten_worth_pushing(
 
 /// Tiles left that would advance the hand, after its best discard when it
 /// holds a drawn tile.
-fn best_acceptance(state: &CpuGameState, all_tiles: &[Tile], melds: &[Meld]) -> u32 {
+pub(crate) fn best_acceptance(state: &CpuGameState, all_tiles: &[Tile], melds: &[Meld]) -> u32 {
     let visible = state.visible_tile_counts();
     let shanten_of = |tiles: &[Tile]| {
         calc_shanten_number(&Hand::new_with_melds(tiles.to_vec(), melds.to_vec(), None))

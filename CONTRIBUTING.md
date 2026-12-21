@@ -174,6 +174,17 @@ either one alone shows little even when the play matters. Measure them together
 cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 --base Mawashi Keishiki
 ```
 
+In place of a group, `calls=<style>` changes only how a CPU calls and keeps the
+rest of its personality: `closed` never calls, `value` makes only value-honour
+pons, `closer` makes every call that brings tenpai closer, and `wider` also
+makes calls that keep the distance but leave more tiles to draw. Call
+restrictions such as `NoYakuCall` apply in every style. To play two styles
+against each other, give one to both CPUs with `--base` and measure the others:
+
+```sh
+cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 --base calls=closer calls=closed calls=value calls=wider
+```
+
 A second example counts, for each group, the decisions it has a say in
 (`applied`) and the decisions that switching it off changes (`changed`). A
 group that never applies had no chance; one that applies often but changes

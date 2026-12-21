@@ -100,6 +100,21 @@ pub struct PersonalityParams {
     pub riichi_aggressiveness: f64,
 }
 
+/// How a CPU calls, set apart from its personality so that calling can be
+/// measured on its own (#403).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallStyle {
+    /// No pon or chi at all.
+    Closed,
+    /// Pon value honours only.
+    ValueHonours,
+    /// Every call that brings the hand closer to tenpai, as Balanced does.
+    Closer,
+    /// Also calls that keep the distance to tenpai but leave more tiles to
+    /// draw.
+    Wider,
+}
+
 /// CPU configuration: level plus personality.
 #[derive(Debug, Clone)]
 pub struct CpuConfig {
@@ -114,6 +129,9 @@ pub struct CpuConfig {
     /// Bit mask of [`HeuristicGroup`]s switched off on their own
     /// (see [`CpuConfig::without_group`]).
     disabled_groups: u64,
+    /// How the CPU calls; `None` follows the personality (#403). The call
+    /// restrictions of the heuristics apply either way.
+    pub call_style: Option<CallStyle>,
 }
 
 impl CpuConfig {
@@ -125,7 +143,15 @@ impl CpuConfig {
             params,
             heuristics_enabled: true,
             disabled_groups: 0,
+            call_style: None,
         }
+    }
+
+    /// Returns a copy that calls in `style` whatever its personality
+    /// (#403).
+    pub fn with_call_style(mut self, style: CallStyle) -> Self {
+        self.call_style = Some(style);
+        self
     }
 
     /// Returns a copy with heuristics disabled, for A/B simulations.
@@ -703,6 +729,18 @@ impl CpuClient {
             Some(t) => t,
             None => return false,
         };
+        let yakuhai = is_yakuhai(
+            called_tile.get(),
+            self.state.my_seat_wind,
+            self.state.round_wind,
+        );
+
+        // #403: a closed style makes no pon; a value-honour style no other.
+        match self.config.call_style {
+            Some(CallStyle::Closed) => return false,
+            Some(CallStyle::ValueHonours) if !yakuhai => return false,
+            _ => {}
+        }
 
         let ctx = heuristics::CallContext {
             state: &self.state,
@@ -719,17 +757,17 @@ impl CpuClient {
         // #410: a CPU with YakuhaiPon switched off makes no value-honour pon
         // at all, base rule below included, so a measurement without the
         // group lacks the play itself.
-        if is_yakuhai(
-            called_tile.get(),
-            self.state.my_seat_wind,
-            self.state.round_wind,
-        ) && !self.config.allows_base_play(HeuristicGroup::YakuhaiPon)
-        {
+        if yakuhai && !self.config.allows_base_play(HeuristicGroup::YakuhaiPon) {
             return false;
         }
 
-        // Never pon without lowering the shanten (all levels).
-        if !self.call_reduces_shanten_pon(called_tile) {
+        // Never pon without lowering the shanten (all levels), unless the
+        // wider style takes it for more tiles to draw (#403).
+        if !self.call_reduces_shanten_pon(called_tile)
+            && !(self.config.call_style == Some(CallStyle::Wider)
+                && heuristics::hand_after_pon(&self.state, called_tile)
+                    .is_some_and(|(hand, melds)| self.call_widens(&hand, &melds)))
+        {
             return false;
         }
 
@@ -739,6 +777,11 @@ impl CpuClient {
             heuristics::CallJudgement::Forbid => return false,
             heuristics::CallJudgement::Encourage => return true,
             heuristics::CallJudgement::Neutral => {}
+        }
+
+        // #403: a set style takes what the restrictions above allow.
+        if self.config.call_style.is_some() {
+            return true;
         }
 
         if self.config.level == CpuLevel::Weak {
@@ -772,6 +815,11 @@ impl CpuClient {
     fn select_chi_option(&self, options: &[[Tile; 2]]) -> Option<[Tile; 2]> {
         let params = &self.config.params;
         let called_tile = self.state.pending_call_tile?;
+        let style = self.config.call_style;
+        // #403: closed and value-honour styles make no chi.
+        if matches!(style, Some(CallStyle::Closed | CallStyle::ValueHonours)) {
+            return None;
+        }
         let ctx = heuristics::CallContext {
             state: &self.state,
             config: &self.config,
@@ -785,16 +833,21 @@ impl CpuClient {
             return Some(opt);
         }
 
-        if self.config.personality == CpuPersonality::HighValue {
+        if style.is_none() && self.config.personality == CpuPersonality::HighValue {
             return None;
         }
 
-        if params.call_aggressiveness < 0.4 {
+        if style.is_none() && params.call_aggressiveness < 0.4 {
             return None;
         }
 
         for &opt in options {
-            if self.call_reduces_shanten_chi(called_tile, opt) {
+            let widens = || {
+                style == Some(CallStyle::Wider)
+                    && heuristics::hand_after_chi(&self.state, called_tile, opt)
+                        .is_some_and(|(hand, melds)| self.call_widens(&hand, &melds))
+            };
+            if self.call_reduces_shanten_chi(called_tile, opt) || widens() {
                 // Heuristics: no yakuless calls, avoid a bare pair.
                 match heuristics::judge_chi(&ctx, called_tile, opt) {
                     heuristics::CallJudgement::Forbid => continue,
@@ -802,10 +855,10 @@ impl CpuClient {
                     heuristics::CallJudgement::Neutral => {}
                 }
 
-                if self.config.personality == CpuPersonality::Speedy {
-                    return Some(opt);
-                }
-                if params.call_aggressiveness >= 0.5 {
+                if style.is_some()
+                    || self.config.personality == CpuPersonality::Speedy
+                    || params.call_aggressiveness >= 0.5
+                {
                     return Some(opt);
                 }
             }
@@ -824,6 +877,29 @@ impl CpuClient {
     fn call_reduces_shanten_chi(&self, called_tile: Tile, hand_tiles: [Tile; 2]) -> bool {
         heuristics::hand_after_chi(&self.state, called_tile, hand_tiles)
             .is_some_and(|(hand, melds)| self.call_reduces_shanten(&hand, &melds))
+    }
+
+    /// #403: whether a call keeps the distance to tenpai but leaves more
+    /// tiles to draw, for [`CallStyle::Wider`].
+    fn call_widens(&self, hand_after: &[Tile], melds_after: &[Meld]) -> bool {
+        let melds = self.state.my_melds_for_analysis();
+        let shanten = |hand: &[Tile], melds: &[Meld]| {
+            calc_shanten_number(&Hand::new_with_melds(hand.to_vec(), melds.to_vec(), None))
+        };
+        let before = shanten(&self.state.my_hand, &melds);
+        let after = (0..hand_after.len())
+            .map(|i| {
+                let mut rest = hand_after.to_vec();
+                rest.remove(i);
+                shanten(&rest, melds_after)
+            })
+            .min();
+        if after != Some(before) {
+            return false;
+        }
+        let visible = self.state.visible_tile_counts();
+        let acceptance = evaluator::count_acceptance(&self.state.my_hand, &melds, &visible, before);
+        heuristics::best_acceptance(&self.state, hand_after, melds_after) > acceptance
     }
 
     /// Compares the shanten before a call with the best one left after the
