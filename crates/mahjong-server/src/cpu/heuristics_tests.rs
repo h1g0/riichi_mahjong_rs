@@ -3552,6 +3552,37 @@ fn test_final_round_riichi_is_off_by_default() {
 }
 
 #[test]
+fn test_estimate_ron_points_keeps_a_double_yakuman() {
+    // Review of #446: a thirteen-sided Thirteen Orphans is a double
+    // yakuman, which the rank alone counted as one.
+    let mut state = CpuGameState::new();
+    state.my_seat_wind = Wind::South;
+    let orphans = tiles(&[
+        Tile::M1,
+        Tile::M9,
+        Tile::P1,
+        Tile::P9,
+        Tile::S1,
+        Tile::S9,
+        Tile::Z1,
+        Tile::Z2,
+        Tile::Z3,
+        Tile::Z4,
+        Tile::Z5,
+        Tile::Z6,
+        Tile::Z7,
+    ]);
+    let points = |state: &CpuGameState| estimate_ron_points(state, &orphans, &[], Tile::M1, false);
+
+    state.double_yakuman = true;
+    assert_eq!(points(&state), Some(64000));
+    state.double_yakuman = false;
+    assert_eq!(points(&state), Some(32000));
+    state.my_seat_wind = Wind::East;
+    assert_eq!(points(&state), Some(48000));
+}
+
+#[test]
 fn test_final_round_riichi_leader_stays_closed() {
     // #428: leading by 20,000, any win ends the game first, so riichi only
     // pays the deposit. The default CPU declares on the good wait (#169).

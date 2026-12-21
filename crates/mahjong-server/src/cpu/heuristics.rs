@@ -2056,7 +2056,10 @@ pub(crate) fn estimate_ron_points(
     riichi: bool,
 ) -> Option<i32> {
     let ron = estimate_ron(state, remaining, melds, wait, riichi)?;
-    let rank = determine_rank(ron.han, ron.fu, ron.yakuman);
+    if let Some(points) = ron.yakuman_ron {
+        return Some(points as i32);
+    }
+    let rank = determine_rank(ron.han, ron.fu, false);
     let base = calculate_base_points(ron.han, ron.fu, rank);
     let multiplier = if state.my_seat_wind == Wind::East {
         6
@@ -2070,7 +2073,9 @@ pub(crate) fn estimate_ron_points(
 struct RonEstimate {
     han: u32,
     fu: u32,
-    yakuman: bool,
+    /// For a yakuman, core scoring's ron payment, which counts every
+    /// yakuman of a double or stacked one; the rank alone counts one.
+    yakuman_ron: Option<u32>,
 }
 
 fn estimate_ron(
@@ -2122,7 +2127,11 @@ fn estimate_ron(
     Some(RonEstimate {
         han: result.han + dora,
         fu: result.fu,
-        yakuman: result.rank == ScoreRank::Yakuman,
+        yakuman_ron: (result.rank == ScoreRank::Yakuman).then_some(if status.is_dealer {
+            result.dealer_ron
+        } else {
+            result.non_dealer_ron
+        }),
     })
 }
 
