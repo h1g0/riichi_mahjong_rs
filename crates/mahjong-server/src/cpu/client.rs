@@ -589,6 +589,13 @@ impl CpuClient {
             return true;
         }
 
+        // #425: two or more steps from tenpai against a threat, fold
+        // whatever the personality. judge_push has already pushed the
+        // valuable hands (#178, #189).
+        if threat_count >= 1 && shanten >= 2 && self.config.uses(HeuristicGroup::PushFold) {
+            return false;
+        }
+
         if threat_count >= 2 && shanten >= 2 {
             return params.retreat_threshold < 0.3;
         }

@@ -2043,3 +2043,199 @@ fn test_last_discard_plays_genbutsu_without_a_draw_left() {
         );
     }
 }
+
+// ===== Push/fold refinements (#415, #425, #426, #427) =====
+
+fn types(tiles: &[u32]) -> Vec<Tile> {
+    tiles.iter().map(|&t| Tile::new(t)).collect()
+}
+
+fn open_meld(category: MeldType, tiles: [u32; 3]) -> Meld {
+    Meld {
+        tiles: types(&tiles),
+        category,
+        from: MeldFrom::Previous,
+        called_tile: Some(Tile::new(tiles[0])),
+    }
+}
+
+/// The tile a discard action throws: the drawn tile when `tile` is None.
+fn thrown_tile(action: &Option<ClientAction>, drawn: u32) -> Option<u32> {
+    match action {
+        Some(ClientAction::Discard { tile }) => Some(tile.map_or(drawn, |t| t.get())),
+        _ => None,
+    }
+}
+
+/// Draws `drawn` with plenty of the wall left and returns the CPU's action.
+fn draw_mid_hand(client: &mut CpuClient, drawn: u32) -> Option<ClientAction> {
+    client.handle_event(&ServerEvent::TileDrawn {
+        tile: Tile::new(drawn),
+        remaining_tiles: 40,
+        can_tsumo: false,
+        can_riichi: false,
+        is_furiten: false,
+    })
+}
+
+#[test]
+fn test_distant_cheap_hand_folds_for_every_personality() {
+    // #425: the hand from the issue, five steps from tenpai against a
+    // South riichi. Speedy and HighValue used to push and throw South.
+    let hand = types(&[
+        Tile::M2,
+        Tile::M4,
+        Tile::M6,
+        Tile::M9,
+        Tile::P1,
+        Tile::P5,
+        Tile::P8,
+        Tile::S1,
+        Tile::S4,
+        Tile::S6,
+        Tile::S9,
+        Tile::Z1,
+        Tile::Z2,
+    ]);
+    let genbutsu = [Tile::M9, Tile::S1, Tile::Z1];
+    for level in [CpuLevel::Weak, CpuLevel::Normal, CpuLevel::Strong] {
+        for personality in [
+            CpuPersonality::Balanced,
+            CpuPersonality::Defensive,
+            CpuPersonality::Speedy,
+            CpuPersonality::HighValue,
+        ] {
+            let mut client = CpuClient::new(CpuConfig::new(level, personality));
+            client.handle_event(&game_started_event(Wind::West, hand.clone()));
+            client.state.player_riichi[1] = true;
+            client.state.all_discards[1] = types(&genbutsu);
+            let action = draw_mid_hand(&mut client, Tile::S5);
+            let thrown = thrown_tile(&action, Tile::S5);
+            assert!(
+                thrown.is_some_and(|t| genbutsu.contains(&t)),
+                "{level:?} {personality:?}: {action:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_yakuless_open_tenpai_folds_against_riichi() {
+    // #426: the hand from the issue. The 1-4s wait has no yaku, so the
+    // open tenpai cannot win: the CPU folds instead of pushing 5m.
+    let mut client = CpuClient::new(CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced));
+    client.handle_event(&game_started_event(
+        Wind::South,
+        types(&[
+            Tile::M1,
+            Tile::M2,
+            Tile::M3,
+            Tile::P4,
+            Tile::P5,
+            Tile::P6,
+            Tile::S2,
+            Tile::S3,
+            Tile::Z4,
+            Tile::Z4,
+        ]),
+    ));
+    client.state.player_melds[1] = vec![open_meld(MeldType::Chi, [Tile::S5, Tile::S6, Tile::S7])];
+    client.state.player_riichi[2] = true;
+    client.state.all_discards[2] = types(&[Tile::Z4, Tile::M9, Tile::S1]);
+    client.state.my_drawn = Some(Tile::new(Tile::M5));
+    assert!(!client.should_attack());
+    client.state.my_drawn = None;
+    let action = draw_mid_hand(&mut client, Tile::M5);
+    assert_eq!(thrown_tile(&action, Tile::M5), Some(Tile::Z4), "{action:?}");
+}
+
+#[test]
+fn test_push_never_feeds_the_third_live_dragon() {
+    // #415: West has called White and Green; no riichi. Pushing South
+    // used to throw the live Red, its least useful tile. The yakuman
+    // guard and push safety (#427) each keep it now.
+    let mut client = CpuClient::new(CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced));
+    client.handle_event(&game_started_event(
+        Wind::South,
+        types(&[
+            Tile::M2,
+            Tile::M3,
+            Tile::M6,
+            Tile::M7,
+            Tile::P4,
+            Tile::P5,
+            Tile::P8,
+            Tile::P8,
+            Tile::S3,
+            Tile::S4,
+            Tile::S7,
+            Tile::S9,
+            Tile::Z7,
+        ]),
+    ));
+    client.state.player_melds[2] = vec![
+        open_meld(MeldType::Pon, [Tile::Z5, Tile::Z5, Tile::Z5]),
+        open_meld(MeldType::Pon, [Tile::Z6, Tile::Z6, Tile::Z6]),
+    ];
+    let action = draw_mid_hand(&mut client, Tile::S5);
+    let thrown = thrown_tile(&action, Tile::S5);
+    assert!(thrown.is_some(), "{action:?}");
+    assert_ne!(thrown, Some(Tile::Z7), "{action:?}");
+}
+
+/// One step from tenpai, 13 tiles; the 14th is drawn (#427).
+const PUSH_ONE_SHANTEN: [u32; 13] = [
+    Tile::M4,
+    Tile::M5,
+    Tile::M6,
+    Tile::M7,
+    Tile::M8,
+    Tile::P5,
+    Tile::P6,
+    Tile::P7,
+    Tile::P8,
+    Tile::S3,
+    Tile::S5,
+    Tile::S5,
+    Tile::S9,
+];
+
+#[test]
+fn test_push_prefers_an_equally_useful_genbutsu() {
+    // #427: the hand and river from the issue. 5p is genbutsu and at
+    // least as wide as the 3s the CPU used to push.
+    let mut client = CpuClient::new(CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced));
+    client.handle_event(&game_started_event(Wind::South, types(&PUSH_ONE_SHANTEN)));
+    client.state.player_riichi[2] = true;
+    client.state.all_discards[2] = types(&[
+        Tile::Z1,
+        Tile::P1,
+        Tile::Z2,
+        Tile::Z2,
+        Tile::M1,
+        Tile::M8,
+        Tile::M8,
+        Tile::S2,
+        Tile::M9,
+        Tile::P5,
+    ]);
+    let action = draw_mid_hand(&mut client, Tile::S9);
+    assert_eq!(thrown_tile(&action, Tile::S9), Some(Tile::P5), "{action:?}");
+}
+
+#[test]
+fn test_push_safety_never_costs_a_shanten_step() {
+    // #427: the only genbutsu is 6m, whose discard falls back to two
+    // steps from tenpai; the pushing CPU keeps the hand instead.
+    let mut client = CpuClient::new(CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced));
+    client.handle_event(&game_started_event(Wind::South, types(&PUSH_ONE_SHANTEN)));
+    client.state.player_riichi[2] = true;
+    client.state.all_discards[2] = types(&[Tile::Z1, Tile::Z2, Tile::M6]);
+    client.state.my_drawn = Some(Tile::new(Tile::S9));
+    assert!(client.should_attack());
+    client.state.my_drawn = None;
+    let action = draw_mid_hand(&mut client, Tile::S9);
+    let thrown = thrown_tile(&action, Tile::S9);
+    assert!(thrown.is_some(), "{action:?}");
+    assert_ne!(thrown, Some(Tile::M6), "{action:?}");
+}
