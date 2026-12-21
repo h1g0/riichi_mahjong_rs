@@ -2496,6 +2496,44 @@ fn test_switched_off_yakuhai_pon_makes_no_value_honour_pon() {
 }
 
 #[test]
+fn test_switched_off_yakuhai_pon_makes_no_formal_tenpai_pon() {
+    // Review of #440: the formal-tenpai pon (#409) returned before the
+    // YakuhaiPon check, so the White pon went ahead without the group.
+    let hand = types(&[
+        Tile::M1,
+        Tile::M2,
+        Tile::M3,
+        Tile::P2,
+        Tile::P2,
+        Tile::P4,
+        Tile::P5,
+        Tile::P6,
+        Tile::S7,
+        Tile::S8,
+        Tile::Z1,
+        Tile::Z5,
+        Tile::Z5,
+    ]);
+    let pon = |config: CpuConfig| {
+        let mut client = CpuClient::new(config);
+        client.handle_event(&game_started_event(Wind::South, hand.clone()));
+        client.state.remaining_tiles = 8;
+        let action = client.handle_event(&ServerEvent::CallAvailable {
+            tile: Tile::new(Tile::Z5),
+            discarder: Wind::East,
+            calls: vec![AvailableCall::Pon {
+                options: vec![[Tile::new(Tile::Z5), Tile::new(Tile::Z5)]],
+            }],
+        });
+        matches!(action, Some(ClientAction::Pon { .. }))
+    };
+    let full = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+
+    assert!(pon(full.clone()));
+    assert!(!pon(full.without_group(HeuristicGroup::YakuhaiPon)));
+}
+
+#[test]
 fn test_switched_off_endgame_fold_stops_the_base_fold() {
     // #410: with fewer than 15 tiles left, a hand two steps from tenpai
     // folded through the base rule even with EndgameFold switched off.
@@ -2799,6 +2837,48 @@ fn test_live_tile_calls_takes_the_chi_with_more_tiles_to_draw() {
         chi(default.with_group(HeuristicGroup::LiveTileCalls)),
         Some(options[2])
     );
+}
+
+// --- Yaku at call (#404) ---
+
+#[test]
+fn test_broad_yaku_calls_chi_for_a_straight() {
+    // Review of #443: the 3m chi keeps a Pure Straight short of one 9m,
+    // but the call gate measured the hand only by the routes of #414 and
+    // passed before the broad style was asked.
+    let hand = types(&[
+        Tile::M1,
+        Tile::M2,
+        Tile::M4,
+        Tile::M5,
+        Tile::M6,
+        Tile::M7,
+        Tile::M8,
+        Tile::P2,
+        Tile::P2,
+        Tile::P7,
+        Tile::S5,
+        Tile::S6,
+        Tile::Z3,
+    ]);
+    let chi = |yaku_calls: Option<YakuCallStyle>| {
+        let mut config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+        config.yaku_calls = yaku_calls;
+        let mut client = CpuClient::new(config);
+        client.handle_event(&game_started_event(Wind::South, hand.clone()));
+        let action = client.handle_event(&ServerEvent::CallAvailable {
+            tile: Tile::new(Tile::M3),
+            discarder: Wind::East,
+            calls: vec![AvailableCall::Chi {
+                options: vec![[Tile::new(Tile::M1), Tile::new(Tile::M2)]],
+            }],
+        });
+        matches!(action, Some(ClientAction::Chi { .. }))
+    };
+
+    assert!(chi(Some(YakuCallStyle::Broad)));
+    assert!(!chi(Some(YakuCallStyle::Prospect)));
+    assert!(!chi(None));
 }
 
 // --- #401: aiming for a yaku ---

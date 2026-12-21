@@ -155,8 +155,9 @@ heuristic_groups! {
     /// In the final hand, decide riichi by the placement a win reaches
     /// (#428). Off by default.
     FinalRoundRiichi,
-    /// Far behind, weigh hand value more in discards, and from the second
-    /// half pass on cheap calls (#430). Off by default.
+    /// Far behind, weigh hand value more in discards (strong), and from
+    /// the second half pass on cheap calls (normal+) (#430). Off by
+    /// default.
     FarBehindValue,
     /// Wait for an early bad-shape tenpai to improve (#172), counting
     /// only the draws that really make a good wait (#420). Off by default.
@@ -342,10 +343,11 @@ pub const DISCARD_HEURISTICS: &[DiscardHeuristic] = &[
         group: HeuristicGroup::KeepSafeTile,
         apply: keep_safe_tile_penalty,
     },
-    // #430: far behind, keep the value (normal+, off by default).
+    // #430: far behind, keep the value (off by default). Strong only, as
+    // only Strong estimates the hand value it weighs.
     DiscardHeuristic {
         name: "far-behind-value",
-        min_level: CpuLevel::Normal,
+        min_level: CpuLevel::Strong,
         group: HeuristicGroup::FarBehindValue,
         apply: far_behind_value_bonus,
     },
@@ -1277,7 +1279,9 @@ pub fn judge_pon(ctx: &CallContext, called_tile: Tile) -> CallJudgement {
             return CallJudgement::Forbid;
         }
 
+        // The search is costly, so it runs only with the group on.
         if ctx.config.level >= CpuLevel::Normal
+            && ctx.config.uses(HeuristicGroup::LiveTileCalls)
             && is_dead_call(ctx, &hand_after, &melds_after)
             && ctx.config.applies(HeuristicGroup::LiveTileCalls)
         {
@@ -1501,7 +1505,47 @@ fn is_dead_call(ctx: &CallContext, hand_after: &[Tile], melds_after: &[Meld]) ->
         )
     };
     (prospect(None) && !prospect(Some(&visible)))
-        || best_acceptance(state, hand_after, melds_after) == 0
+        || acceptance_after_call(state, hand_after, melds_after) == 0
+}
+
+/// #402: tiles left that advance the hand after a call, after its best
+/// discard. A discard that leaves tenpai counts only the waits with a copy
+/// left that carry a yaku, since the open hand can win on no other.
+pub(crate) fn acceptance_after_call(
+    state: &CpuGameState,
+    hand_after: &[Tile],
+    melds_after: &[Meld],
+) -> u32 {
+    let visible = state.visible_tile_counts();
+    let shanten_of = |tiles: &[Tile]| {
+        calc_shanten_number(&Hand::new_with_melds(
+            tiles.to_vec(),
+            melds_after.to_vec(),
+            None,
+        ))
+    };
+    let shanten = shanten_of(hand_after);
+    (0..hand_after.len())
+        .filter_map(|i| {
+            let mut rest = hand_after.to_vec();
+            rest.remove(i);
+            let after = shanten_of(&rest);
+            if after > shanten {
+                return None;
+            }
+            if !after.is_ready() {
+                return Some(count_acceptance(&rest, melds_after, &visible, after));
+            }
+            Some(
+                waiting_tiles(&rest, melds_after)
+                    .into_iter()
+                    .filter(|&wait| estimate_ron_han(state, &rest, melds_after, wait).is_some())
+                    .map(|wait| 4u32.saturating_sub(u32::from(visible[wait as usize])))
+                    .sum(),
+            )
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// #402 (normal+): whether a closed hand had better draw the tile a chi
@@ -1589,7 +1633,9 @@ pub fn judge_chi(ctx: &CallContext, called_tile: Tile, hand_tiles: [Tile; 2]) ->
             return CallJudgement::Forbid;
         }
 
+        // The search is costly, so it runs only with the group on.
         if ctx.config.level >= CpuLevel::Normal
+            && ctx.config.uses(HeuristicGroup::LiveTileCalls)
             && is_dead_call(ctx, &hand_after, &melds_after)
             && ctx.config.applies(HeuristicGroup::LiveTileCalls)
         {
@@ -1850,14 +1896,19 @@ pub fn judge_push(ctx: &CallContext, threat_count: usize) -> PushJudgement {
             // #426: an open hand cannot win on a wait without a yaku, so
             // such waits neither widen the shape nor add value. A closed
             // hand can still add riichi.
+            // A wait with no copy left adds neither shape nor value.
             let mut count = 0u32;
             let mut han = 0u32;
             for wait in waiting_tiles(&remaining, &melds) {
+                let live = 4u32.saturating_sub(visible[wait as usize] as u32);
+                if live == 0 {
+                    continue;
+                }
                 let wait_han = estimate_ron_han(ctx.state, &remaining, &melds, wait);
                 if open && wait_han.is_none() {
                     continue;
                 }
-                count += 4u32.saturating_sub(visible[wait as usize] as u32);
+                count += live;
                 han = han.max(wait_han.unwrap_or(0));
             }
             if count > best_waits {
@@ -2217,7 +2268,10 @@ pub(crate) fn estimate_ron_points(
     riichi: bool,
 ) -> Option<i32> {
     let ron = estimate_ron(state, remaining, melds, wait, riichi)?;
-    let rank = determine_rank(ron.han, ron.fu, ron.yakuman);
+    if let Some(points) = ron.yakuman_ron {
+        return Some(points as i32);
+    }
+    let rank = determine_rank(ron.han, ron.fu, false);
     let base = calculate_base_points(ron.han, ron.fu, rank);
     let multiplier = if state.my_seat_wind == Wind::East {
         6
@@ -2231,7 +2285,9 @@ pub(crate) fn estimate_ron_points(
 struct RonEstimate {
     han: u32,
     fu: u32,
-    yakuman: bool,
+    /// For a yakuman, core scoring's ron payment, which counts every
+    /// yakuman of a double or stacked one; the rank alone counts one.
+    yakuman_ron: Option<u32>,
 }
 
 fn estimate_ron(
@@ -2283,7 +2339,11 @@ fn estimate_ron(
     Some(RonEstimate {
         han: result.han + dora,
         fu: result.fu,
-        yakuman: result.rank == ScoreRank::Yakuman,
+        yakuman_ron: (result.rank == ScoreRank::Yakuman).then_some(if status.is_dealer {
+            result.dealer_ron
+        } else {
+            result.non_dealer_ron
+        }),
     })
 }
 
