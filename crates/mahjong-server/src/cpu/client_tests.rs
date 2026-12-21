@@ -2496,6 +2496,44 @@ fn test_switched_off_yakuhai_pon_makes_no_value_honour_pon() {
 }
 
 #[test]
+fn test_switched_off_yakuhai_pon_makes_no_formal_tenpai_pon() {
+    // Review of #440: the formal-tenpai pon (#409) returned before the
+    // YakuhaiPon check, so the White pon went ahead without the group.
+    let hand = types(&[
+        Tile::M1,
+        Tile::M2,
+        Tile::M3,
+        Tile::P2,
+        Tile::P2,
+        Tile::P4,
+        Tile::P5,
+        Tile::P6,
+        Tile::S7,
+        Tile::S8,
+        Tile::Z1,
+        Tile::Z5,
+        Tile::Z5,
+    ]);
+    let pon = |config: CpuConfig| {
+        let mut client = CpuClient::new(config);
+        client.handle_event(&game_started_event(Wind::South, hand.clone()));
+        client.state.remaining_tiles = 8;
+        let action = client.handle_event(&ServerEvent::CallAvailable {
+            tile: Tile::new(Tile::Z5),
+            discarder: Wind::East,
+            calls: vec![AvailableCall::Pon {
+                options: vec![[Tile::new(Tile::Z5), Tile::new(Tile::Z5)]],
+            }],
+        });
+        matches!(action, Some(ClientAction::Pon { .. }))
+    };
+    let full = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+
+    assert!(pon(full.clone()));
+    assert!(!pon(full.without_group(HeuristicGroup::YakuhaiPon)));
+}
+
+#[test]
 fn test_switched_off_endgame_fold_stops_the_base_fold() {
     // #410: with fewer than 15 tiles left, a hand two steps from tenpai
     // folded through the base rule even with EndgameFold switched off.

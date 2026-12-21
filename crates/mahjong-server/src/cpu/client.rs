@@ -747,18 +747,18 @@ impl CpuClient {
             config: &self.config,
         };
 
+        // #410: a CPU with YakuhaiPon switched off makes no value-honour pon
+        // at all, formal-tenpai and base rules below included, so a
+        // measurement without the group lacks the play itself.
+        if yakuhai && !self.config.allows_base_play(HeuristicGroup::YakuhaiPon) {
+            return false;
+        }
+
         // #409: near the exhaustive draw, take a formal tenpai.
         if heuristics::hand_after_pon(&self.state, called_tile)
             .is_some_and(|(hand, melds)| heuristics::is_keishiki_call(&ctx, &hand, &melds))
         {
             return true;
-        }
-
-        // #410: a CPU with YakuhaiPon switched off makes no value-honour pon
-        // at all, base rule below included, so a measurement without the
-        // group lacks the play itself.
-        if yakuhai && !self.config.allows_base_play(HeuristicGroup::YakuhaiPon) {
-            return false;
         }
 
         // Never pon without lowering the shanten (all levels), unless the
