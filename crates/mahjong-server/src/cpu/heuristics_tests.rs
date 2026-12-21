@@ -3847,3 +3847,91 @@ fn test_final_round_riichi_yakuless_leader_still_declares() {
         (RiichiJudgement::Declare, RiichiJudgement::Declare)
     );
 }
+
+// --- Hand value while far behind (#430, off by default) ---
+
+#[test]
+fn test_far_behind_value_passes_on_cheap_calls_from_the_second_half() {
+    // #430: chi 4m with 2m3m leaves a cheap tanyao tenpai on 2-5p.
+    let hand = tiles(&[
+        Tile::M2,
+        Tile::M3,
+        Tile::P3,
+        Tile::P4,
+        Tile::P4,
+        Tile::P5,
+        Tile::P6,
+        Tile::S6,
+        Tile::S7,
+        Tile::S7,
+        Tile::S7,
+        Tile::S8,
+        Tile::P1,
+    ]);
+    let default = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let config = default.clone().with_group(HeuristicGroup::FarBehindValue);
+    let judge_with =
+        |config: &CpuConfig, round_number: usize, scores: [i32; 4], dora_indicator: Option<u32>| {
+            let mut state = CpuGameState::new();
+            state.my_seat_wind = Wind::South;
+            state.total_rounds = 8;
+            state.round_number = round_number;
+            state.scores = scores;
+            state.my_hand = hand.clone();
+            state.dora_indicators = dora_indicator.map(Tile::new).into_iter().collect();
+            let ctx = CallContext {
+                state: &state,
+                config,
+            };
+            judge_chi(
+                &ctx,
+                Tile::new(Tile::M4),
+                [Tile::new(Tile::M2), Tile::new(Tile::M3)],
+            )
+        };
+    let judge = |round_number: usize, scores: [i32; 4], dora_indicator: Option<u32>| {
+        judge_with(&config, round_number, scores, dora_indicator)
+    };
+    let far_behind = [45000, 9000, 25000, 21000];
+
+    // The group is off by default.
+    assert!(!default.uses(HeuristicGroup::FarBehindValue));
+    assert_eq!(
+        judge_with(&default, 5, far_behind, None),
+        CallJudgement::Neutral
+    );
+
+    assert_eq!(judge(5, [25000; 4], None), CallJudgement::Neutral);
+    assert_eq!(judge(5, far_behind, None), CallJudgement::Forbid);
+    // Early on, or with a dora (indicator 5p), the call is fine.
+    assert_eq!(judge(1, far_behind, None), CallJudgement::Neutral);
+    assert_eq!(judge(5, far_behind, Some(Tile::P5)), CallJudgement::Neutral);
+}
+
+#[test]
+fn test_far_behind_value_weighs_hand_value_in_discards() {
+    // #430: the bonus scales with the value kept, only far behind and
+    // only while pushing.
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    let valuable = DiscardCandidate {
+        estimated_value: 3.0,
+        ..make_candidate(Tile::M5)
+    };
+    let mut state = CpuGameState::new();
+    state.my_seat_wind = Wind::South;
+    assert_eq!(
+        far_behind_value_bonus(&attack_ctx(&state, &config), &valuable),
+        0.0
+    );
+
+    state.scores = [45000, 9000, 25000, 21000];
+    assert_eq!(
+        far_behind_value_bonus(&attack_ctx(&state, &config), &valuable),
+        3.0 * FAR_BEHIND_VALUE_WEIGHT
+    );
+    let folding = DiscardContext {
+        attacking: false,
+        ..attack_ctx(&state, &config)
+    };
+    assert_eq!(far_behind_value_bonus(&folding, &valuable), 0.0);
+}
