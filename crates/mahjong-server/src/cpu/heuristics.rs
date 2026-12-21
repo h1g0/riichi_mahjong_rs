@@ -1641,6 +1641,10 @@ pub(crate) fn is_keishiki_call(
     if calc_shanten_number(&before).is_ready_or_won() {
         return false;
     }
+    // #401: not even a formal tenpai takes a call that rules out the aim.
+    if call_keeps_aim(ctx, hand_after, melds_after) == Some(false) {
+        return false;
+    }
 
     let threat = defense::any_threat(state, ctx.config);
     let forbidden = melds_after

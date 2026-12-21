@@ -231,6 +231,76 @@ fn test_outside_hand_costs() {
     );
 }
 
+#[test]
+fn test_outside_hand_needs_a_sequence() {
+    // Review of #449: Chanta and Junchan need a sequence. With four
+    // terminal pons called, none can be added.
+    let melds = [pon(Tile::M1), pon(Tile::M9), pon(Tile::P1), pon(Tile::P9)];
+    assert_eq!(cost(TargetYaku::PureOutsideHand, &[Tile::S1], &melds), None);
+    assert_eq!(cost(TargetYaku::OutsideHand, &[Tile::S1], &melds), None);
+
+    // With a chi among them, the lone terminal waits for its pair.
+    let melds = [pon(Tile::M1), pon(Tile::M9), pon(Tile::P1), chi(Tile::P7)];
+    assert_eq!(
+        cost(TargetYaku::PureOutsideHand, &[Tile::S1], &melds),
+        Some(1)
+    );
+
+    // Three terminal triplets in hand: one pair has to give way to a
+    // sequence.
+    let hand = [
+        Tile::M1,
+        Tile::M1,
+        Tile::M1,
+        Tile::M9,
+        Tile::M9,
+        Tile::M9,
+        Tile::P1,
+        Tile::P1,
+        Tile::P1,
+        Tile::S9,
+        Tile::S9,
+        Tile::Z1,
+        Tile::Z1,
+    ];
+    // One tile from a hand of triplets, but an outside hand keeps a
+    // single 9s for 789s: two tiles.
+    assert_eq!(cost(TargetYaku::OutsideHand, &hand, &[]), Some(2));
+
+    // Four triplets in hand: 111m splits into the head and 123m.
+    let hand = [
+        Tile::M1,
+        Tile::M1,
+        Tile::M1,
+        Tile::M9,
+        Tile::M9,
+        Tile::M9,
+        Tile::P1,
+        Tile::P1,
+        Tile::P1,
+        Tile::P9,
+        Tile::P9,
+        Tile::P9,
+        Tile::S1,
+    ];
+    assert_eq!(cost(TargetYaku::PureOutsideHand, &hand, &[]), Some(2));
+}
+
+#[test]
+fn test_outside_partial_needs_its_completing_tile() {
+    // Review of #449: 23p only completes to 123p, so once every 1p is
+    // gone the hand is no longer one tile from winning.
+    let melds = [pon(Tile::M1), pon(Tile::M9), pon(Tile::S1)];
+    let hand = [Tile::P2, Tile::P3, Tile::S9, Tile::S9];
+    assert_eq!(cost(TargetYaku::PureOutsideHand, &hand, &melds), Some(1));
+    let mut visible = [0u8; 34];
+    visible[Tile::P1 as usize] = 4;
+    assert_eq!(
+        target_cost(TargetYaku::PureOutsideHand, &tiles(&hand), &melds, &visible),
+        Some(2)
+    );
+}
+
 fn aim_state(hand: &[TileType], drawn: TileType) -> CpuGameState {
     let mut state = CpuGameState::new();
     state.my_seat_wind = Wind::South;
@@ -251,6 +321,47 @@ fn aiming() -> CpuConfig {
 /// A strong CPU with [`HeuristicGroup::FormAim`], which is off by default.
 fn keeping_forms() -> CpuConfig {
     strong().with_group(HeuristicGroup::FormAim)
+}
+
+#[test]
+fn test_formal_tenpai_call_keeps_the_aim() {
+    // Review of #449: near the exhaustive draw, the formal-tenpai pon
+    // (#409) returned before the aim was asked. With seven pairs locked,
+    // the White pon is refused all the same.
+    let hand = tiles(&[
+        Tile::M1,
+        Tile::M2,
+        Tile::M3,
+        Tile::P2,
+        Tile::P2,
+        Tile::P4,
+        Tile::P5,
+        Tile::P6,
+        Tile::S7,
+        Tile::S8,
+        Tile::Z1,
+        Tile::Z5,
+        Tile::Z5,
+    ]);
+    let mut state = CpuGameState::new();
+    state.my_seat_wind = Wind::South;
+    state.remaining_tiles = 8;
+    state.my_hand = hand;
+    state.aim = Some(Aim::SevenPairs);
+    let (hand_after, melds_after) =
+        crate::cpu::heuristics::hand_after_pon(&state, Tile::new(Tile::Z5)).unwrap();
+    let keishiki = |config: &CpuConfig| {
+        crate::cpu::heuristics::is_keishiki_call(
+            &CallContext {
+                state: &state,
+                config,
+            },
+            &hand_after,
+            &melds_after,
+        )
+    };
+    assert!(keishiki(&strong()));
+    assert!(!keishiki(&keeping_forms()));
 }
 
 #[test]

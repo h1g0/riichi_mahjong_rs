@@ -302,8 +302,10 @@ pub(crate) fn target_cost(
             honours: false,
         },
         TargetYaku::AllTriplets => Shape::Triplets,
-        TargetYaku::OutsideHand => Shape::Outside { honours: true },
-        TargetYaku::PureOutsideHand => Shape::Outside { honours: false },
+        TargetYaku::OutsideHand | TargetYaku::PureOutsideHand => Shape::Outside {
+            honours: target == TargetYaku::OutsideHand,
+            needs_sequence: !melds.iter().any(|m| m.category == MeldType::Chi),
+        },
         TargetYaku::MixedTriple(rank) => {
             let r = rank as usize;
             return pattern_cost(
@@ -335,6 +337,7 @@ pub(crate) fn target_cost(
         .iter()
         .all(|m| shape.allows(meld_block(m), visible))
         .then(|| tiles_to_win(&counts, 4 - melds.len() as u32, shape, visible))
+        .filter(|&cost| cost != u32::MAX)
 }
 
 /// Cost of a yaku made of three fixed sequences: the sequences' missing
@@ -412,8 +415,9 @@ enum Shape {
     Flush { suit: usize, honours: bool },
     /// Triplets and pairs; a pair with no copy left can only be the head.
     Triplets,
-    /// A terminal, or an honour where allowed, in every block.
-    Outside { honours: bool },
+    /// A terminal, or an honour where allowed, in every block, and a
+    /// sequence among them; `needs_sequence` while no called meld is one.
+    Outside { honours: bool, needs_sequence: bool },
 }
 
 impl Shape {
@@ -430,7 +434,7 @@ impl Shape {
                 Block::PairPart(t) => visible[t] < 4,
                 Block::Sequence(_) | Block::Partial(..) => false,
             },
-            Shape::Outside { honours } => match block {
+            Shape::Outside { honours, .. } => match block {
                 Block::Triplet(t) | Block::Head(t) | Block::PairPart(t) => {
                     if t >= Tile::Z1 as usize {
                         honours
@@ -439,8 +443,19 @@ impl Shape {
                     }
                 }
                 Block::Sequence(t) => t % 9 == 0 || t % 9 == 6,
-                // 12, 13, 23 complete to 123; 78, 79, 89 to 789.
-                Block::Partial(a, b) => b % 9 <= 2 || a % 9 >= 6,
+                // 12, 13, 23 complete to 123 and 78, 79, 89 to 789, each
+                // with the one tile it lacks, which needs a copy left.
+                Block::Partial(a, b) => {
+                    let (low, high) = (a % 9, b % 9);
+                    let lacking = if high <= 2 {
+                        3 - low - high
+                    } else if low >= 6 {
+                        21 - low - high
+                    } else {
+                        return false;
+                    };
+                    visible[a - low + lacking] < 4
+                }
             },
         }
     }
@@ -457,7 +472,7 @@ impl Shape {
                     t / 9 == suit
                 }
             }
-            Shape::Outside { honours } => {
+            Shape::Outside { honours, .. } => {
                 if honour {
                     honours
                 } else {
@@ -469,7 +484,7 @@ impl Shape {
 }
 
 /// Tiles still needed to complete `need` melds and a pair from `counts`,
-/// using only blocks `shape` allows.
+/// using only blocks `shape` allows; `u32::MAX` when it cannot be done.
 ///
 /// Each meld still to make costs one tile from a partial meld, two from a
 /// loose tile the shape keeps, and three from nothing; the pair costs one
@@ -493,6 +508,8 @@ struct Progress {
     partials: u32,
     head: bool,
     loose: u32,
+    /// Whether a sequence, or two tiles of one, is among the blocks
+    sequence: bool,
 }
 
 struct Search<'a> {
@@ -506,7 +523,20 @@ impl Search<'_> {
     fn cost(&self, p: Progress) -> u32 {
         let empty = self.need - p.melds - p.partials;
         let head_missing = u32::from(!p.head);
-        p.partials + 3 * empty + 2 * head_missing - p.loose.min(empty + head_missing)
+        let cost = p.partials + 3 * empty + 2 * head_missing - p.loose.min(empty + head_missing);
+        let needs_sequence = matches!(
+            self.shape,
+            Shape::Outside {
+                needs_sequence: true,
+                ..
+            }
+        );
+        // Without a sequence among the blocks, a meld still to make has to
+        // be one. With none left, other decompositions free tiles for it.
+        if needs_sequence && !p.sequence && empty == 0 {
+            return u32::MAX;
+        }
+        cost
     }
 
     fn run(&mut self, counts: &mut [u8; 34], from: usize, p: Progress) {
@@ -523,9 +553,17 @@ impl Search<'_> {
             melds: p.melds + 1,
             ..p
         };
+        let sequence = Progress {
+            sequence: true,
+            ..meld
+        };
         let partial = Progress {
             partials: p.partials + 1,
             ..p
+        };
+        let partial_sequence = Progress {
+            sequence: true,
+            ..partial
         };
         if room && counts[t] >= 3 && allows(Block::Triplet(t)) {
             tries[0] = Some((Block::Triplet(t), meld));
@@ -537,7 +575,7 @@ impl Search<'_> {
             && counts[t + 2] > 0
             && allows(Block::Sequence(t))
         {
-            tries[1] = Some((Block::Sequence(t), meld));
+            tries[1] = Some((Block::Sequence(t), sequence));
         }
         if !p.head && counts[t] >= 2 && allows(Block::Head(t)) {
             tries[2] = Some((Block::Head(t), Progress { head: true, ..p }));
@@ -546,10 +584,10 @@ impl Search<'_> {
             tries[3] = Some((Block::PairPart(t), partial));
         }
         if room && suited && rank <= 7 && counts[t + 1] > 0 && allows(Block::Partial(t, t + 1)) {
-            tries[4] = Some((Block::Partial(t, t + 1), partial));
+            tries[4] = Some((Block::Partial(t, t + 1), partial_sequence));
         }
         if room && suited && rank <= 6 && counts[t + 2] > 0 && allows(Block::Partial(t, t + 2)) {
-            tries[5] = Some((Block::Partial(t, t + 2), partial));
+            tries[5] = Some((Block::Partial(t, t + 2), partial_sequence));
         }
         for (block, next) in tries.into_iter().flatten() {
             let tiles = block_tiles(block);
