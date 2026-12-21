@@ -3299,6 +3299,48 @@ fn test_straight_route_shanten_needs_a_live_fourth_meld() {
 }
 
 #[test]
+fn test_straight_route_shanten_reserves_the_patterns_draws() {
+    // Review of #443: the straight's 789m and the second 78m both need the
+    // last 9m, with every 6m gone. The pattern takes it, so the fourth meld
+    // has to come from 22p, and the hand is two steps away.
+    let mut state = call_state_with_hand(tiles(&[
+        Tile::M1,
+        Tile::M2,
+        Tile::M4,
+        Tile::M5,
+        Tile::M6,
+        Tile::M7,
+        Tile::M7,
+        Tile::M8,
+        Tile::M8,
+        Tile::P2,
+        Tile::P2,
+        Tile::P7,
+        Tile::Z3,
+    ]));
+    state.all_discards[1] = tiles(&[Tile::M6; 3]);
+    state.all_discards[2] = tiles(&[Tile::M9; 3]);
+    let melds = vec![chi_meld(Tile::M1)];
+    let hand = tiles(&[
+        Tile::M4,
+        Tile::M5,
+        Tile::M6,
+        Tile::M7,
+        Tile::M7,
+        Tile::M8,
+        Tile::M8,
+        Tile::P2,
+        Tile::P2,
+        Tile::P7,
+    ]);
+    assert_eq!(straight_route_shanten(&state, &hand, &melds), Some(2));
+
+    // With a second 9m left, the 78m counts again.
+    state.all_discards[2] = tiles(&[Tile::M9; 2]);
+    assert_eq!(straight_route_shanten(&state, &hand, &melds), Some(1));
+}
+
+#[test]
 fn test_straight_route_patterns() {
     // #404: the called 123m and the hand's 456m and 78m make the Pure
     // Straight with one tile missing.
