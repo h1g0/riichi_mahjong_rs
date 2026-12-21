@@ -489,23 +489,14 @@ impl Shape {
 /// Each meld still to make costs one tile from a partial meld, two from a
 /// loose tile the shape keeps, and three from nothing; the pair costs one
 /// from a loose tile and two from nothing. With every block allowed, this
-/// less one is the plain standard-form shanten.
+/// less one is the plain standard-form shanten. An outside hand that still
+/// lacks a sequence makes one of its melds 123 or 789, which costs the
+/// tiles it lacks beyond the loose tiles that go into it.
 fn tiles_to_win(counts: &[u8; 34], need: u32, shape: Shape, visible: &[u8; 34]) -> u32 {
-    // An outside sequence is 123 or 789 in a suit; one can still be made
-    // when each of its tiles is held or has a copy left.
-    let sequence_possible = (0..3).any(|suit| {
-        [0, 6].iter().any(|&start| {
-            (0..3).all(|i| {
-                let t = suit * 9 + start + i;
-                counts[t] > 0 || visible[t] < 4
-            })
-        })
-    });
     let mut search = Search {
         shape,
         visible,
         need,
-        sequence_possible,
         best: u32::MAX,
     };
     let mut counts = *counts;
@@ -513,12 +504,17 @@ fn tiles_to_win(counts: &[u8; 34], need: u32, shape: Shape, visible: &[u8; 34]) 
     search.best
 }
 
+/// The lowest tiles of the outside sequences: 123 and 789 in each suit.
+const OUTSIDE_SEQUENCE_STARTS: [usize; 6] = [0, 6, 9, 15, 18, 24];
+
 #[derive(Debug, Clone, Copy, Default)]
 struct Progress {
     melds: u32,
     partials: u32,
     head: bool,
     loose: u32,
+    /// The kinds left loose that the shape keeps, one bit each
+    loose_kinds: u64,
     /// Whether a sequence, or two tiles of one, is among the blocks
     sequence: bool,
 }
@@ -527,8 +523,6 @@ struct Search<'a> {
     shape: Shape,
     visible: &'a [u8; 34],
     need: u32,
-    /// Whether a meld still to make can become an outside sequence
-    sequence_possible: bool,
     best: u32,
 }
 
@@ -536,7 +530,6 @@ impl Search<'_> {
     fn cost(&self, p: Progress) -> u32 {
         let empty = self.need - p.melds - p.partials;
         let head_missing = u32::from(!p.head);
-        let cost = p.partials + 3 * empty + 2 * head_missing - p.loose.min(empty + head_missing);
         let needs_sequence = matches!(
             self.shape,
             Shape::Outside {
@@ -544,13 +537,28 @@ impl Search<'_> {
                 ..
             }
         );
+        if !needs_sequence || p.sequence {
+            return p.partials + 3 * empty + 2 * head_missing - p.loose.min(empty + head_missing);
+        }
         // Without a sequence among the blocks, a meld still to make has to
-        // be one, and one has to be possible. With no meld left to make,
-        // other decompositions free tiles for it.
-        if needs_sequence && !p.sequence && (empty == 0 || !self.sequence_possible) {
+        // be one: 123 or 789 of a suit, each of its tiles loose here or with
+        // a copy left. It costs the tiles it lacks, and the other loose
+        // tiles go to the rest. With no meld left to make, other
+        // decompositions free tiles for it.
+        if empty == 0 {
             return u32::MAX;
         }
-        cost
+        let is_loose = |u: usize| p.loose_kinds & (1 << u) != 0;
+        let Some(fit) = OUTSIDE_SEQUENCE_STARTS
+            .iter()
+            .filter(|&&low| (low..low + 3).all(|u| is_loose(u) || self.visible[u] < 4))
+            .map(|&low| (low..low + 3).filter(|&u| is_loose(u)).count() as u32)
+            .max()
+        else {
+            return u32::MAX;
+        };
+        p.partials + (3 - fit) + 3 * (empty - 1) + 2 * head_missing
+            - (p.loose - fit).min(empty - 1 + head_missing)
     }
 
     fn run(&mut self, counts: &mut [u8; 34], from: usize, p: Progress) {
@@ -615,8 +623,10 @@ impl Search<'_> {
         }
         // Or leave one copy loose.
         counts[t] -= 1;
+        let kept = self.shape.keeps(t);
         let loose = Progress {
-            loose: p.loose + u32::from(self.shape.keeps(t)),
+            loose: p.loose + u32::from(kept),
+            loose_kinds: p.loose_kinds | (u64::from(kept) << t),
             ..p
         };
         self.run(counts, t, loose);

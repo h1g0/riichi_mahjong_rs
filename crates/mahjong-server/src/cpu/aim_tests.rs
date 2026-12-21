@@ -297,9 +297,15 @@ fn test_outside_hand_needs_a_sequence_it_can_still_make() {
     for target in [TargetYaku::OutsideHand, TargetYaku::PureOutsideHand] {
         assert_eq!(target_cost(target, &hand, &melds, &visible), Some(2));
     }
-    for t in [Tile::M2, Tile::M8, Tile::P2, Tile::P8, Tile::S2, Tile::S8] {
+    // With only 123p left, no tile in hand goes into it: 1p, 2p and 3p all
+    // have to come in.
+    for t in [Tile::M2, Tile::M8, Tile::P8, Tile::S2, Tile::S8] {
         visible[t as usize] = 4;
     }
+    for target in [TargetYaku::OutsideHand, TargetYaku::PureOutsideHand] {
+        assert_eq!(target_cost(target, &hand, &melds, &visible), Some(3));
+    }
+    visible[Tile::P2 as usize] = 4;
     for target in [TargetYaku::OutsideHand, TargetYaku::PureOutsideHand] {
         assert_eq!(target_cost(target, &hand, &melds, &visible), None);
     }
@@ -308,7 +314,8 @@ fn test_outside_hand_needs_a_sequence_it_can_still_make() {
 #[test]
 fn test_outside_partial_needs_its_completing_tile() {
     // Review of #449: 23p only completes to 123p, so once every 1p is
-    // gone the hand is no longer one tile from winning.
+    // gone the hand is no longer one tile from winning. Neither tile fits
+    // another outside sequence, which takes three new tiles.
     let melds = [pon(Tile::M1), pon(Tile::M9), pon(Tile::S1)];
     let hand = [Tile::P2, Tile::P3, Tile::S9, Tile::S9];
     assert_eq!(cost(TargetYaku::PureOutsideHand, &hand, &melds), Some(1));
@@ -316,7 +323,7 @@ fn test_outside_partial_needs_its_completing_tile() {
     visible[Tile::P1 as usize] = 4;
     assert_eq!(
         target_cost(TargetYaku::PureOutsideHand, &tiles(&hand), &melds, &visible),
-        Some(2)
+        Some(3)
     );
 }
 
