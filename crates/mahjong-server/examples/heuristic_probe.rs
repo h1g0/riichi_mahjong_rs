@@ -13,7 +13,9 @@
 //! gives the changed decisions, per player per game and per thousand, and
 //! the decisions in which the group's condition held (`applied`, #410). A
 //! group that applies often but changes little overlaps other logic; one
-//! that never applies had no chance.
+//! that never applies had no chance. Groups that are off by default
+//! (`HeuristicGroup::OFF_BY_DEFAULT`) are left out: switching them off
+//! changes nothing.
 
 use std::process::ExitCode;
 use std::sync::Mutex;
@@ -43,7 +45,11 @@ fn main() -> ExitCode {
 
     let full = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
     let settings = GameSettings::default();
-    let groups = HeuristicGroup::ALL;
+    let groups: Vec<HeuristicGroup> = HeuristicGroup::ALL
+        .iter()
+        .copied()
+        .filter(|&group| full.uses(group))
+        .collect();
 
     let next = AtomicUsize::new(0);
     let failures = AtomicUsize::new(0);
@@ -68,7 +74,7 @@ fn main() -> ExitCode {
                         cpu_configs: std::array::from_fn(|_| full.clone()),
                         game_settings: settings.clone(),
                     };
-                    match count_decision_changes(&config, groups) {
+                    match count_decision_changes(&config, &groups) {
                         Ok(changes) => {
                             let mut totals = totals
                                 .lock()

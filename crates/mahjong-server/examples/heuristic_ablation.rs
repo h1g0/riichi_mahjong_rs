@@ -13,9 +13,14 @@
 //! seated [F, X, F, X] and then [X, F, X, F], so luck of the draw cancels
 //! out.
 //!
-//! `--base` switches groups off in both CPUs. Where two groups make the same
+//! `--base` makes its changes in both CPUs. Where two groups make the same
 //! play, switching off one alone shows little; `--base Mawashi Keishiki`
 //! measures Keishiki on a CPU that lacks Mawashi (#410).
+//!
+//! `on=<group>` switches on a group that is off by default
+//! (`HeuristicGroup::OFF_BY_DEFAULT`). `--base on=KeepSafeTile KeepSafeTile`
+//! measures it like any other group, positive when it helps; switching off
+//! a group that is already off is refused.
 //!
 //! Besides group names, `calls=<style>` sets how a CPU calls, whatever its
 //! personality (#403): `closed`, `value` (value-honour pons only), `closer`
@@ -44,8 +49,8 @@ use mahjong_server::simulation::{CpuStats, SimulationConfig, SimulationStats, ru
 use mahjong_server::table::GameSettings;
 
 const USAGE: &str = "usage: heuristic_ablation <pairs> <seed> <threads> [--base <groups>] <groups>...\n\
-groups: aa, all, or HeuristicGroup names, calls=<closed|value|closer|wider>\n\
-and yaku=<settled|kuitan|prospect|broad> joined with +";
+groups: aa, all, or HeuristicGroup names, on=<HeuristicGroup>,\n\
+calls=<closed|value|closer|wider> and yaku=<settled|kuitan|prospect|broad> joined with +";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -80,11 +85,13 @@ fn main() -> ExitCode {
     }
     let mut ablated = Vec::new();
     for name in names {
-        let Some(config) = ablated_config(&full, name) else {
-            eprintln!("unknown group: {name}\n{USAGE}");
-            return ExitCode::from(2);
-        };
-        ablated.push((name, config));
+        match ablated_config(&full, name) {
+            Ok(config) => ablated.push((name, config)),
+            Err(error) => {
+                eprintln!("{error}\n{USAGE}");
+                return ExitCode::from(2);
+            }
+        }
     }
     let base = base.map(|b| format!("\tbase={b}")).unwrap_or_default();
 
@@ -106,19 +113,34 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The CPU missing `name`, or `None` for an unknown name.
-fn ablated_config(full: &CpuConfig, name: &str) -> Option<CpuConfig> {
+/// The CPU missing `name`, or why there is none.
+fn ablated_config(full: &CpuConfig, name: &str) -> Result<CpuConfig, String> {
     match name {
-        "aa" => Some(full.clone()),
-        "all" => Some(full.clone().without_heuristics()),
-        _ => parse_changes(name).map(|changes| apply_changes(full.clone(), &changes)),
+        "aa" => Ok(full.clone()),
+        "all" => Ok(full.clone().without_heuristics()),
+        _ => {
+            let changes = parse_changes(name).ok_or_else(|| format!("unknown group: {name}"))?;
+            // Switching off a group that is already off would quietly
+            // measure two identical CPUs.
+            for change in &changes {
+                if let Change::Without(group) = *change
+                    && !full.uses(group)
+                {
+                    return Err(format!(
+                        "{group:?} is already off; measure it with --base on={group:?} {group:?}"
+                    ));
+                }
+            }
+            Ok(apply_changes(full.clone(), &changes))
+        }
     }
 }
 
-/// One change to a CPU: a group switched off, a call style, or the yaku
-/// calls rely on.
+/// One change to a CPU: a group switched off or on, a call style, or the
+/// yaku calls rely on.
 enum Change {
     Without(HeuristicGroup),
+    With(HeuristicGroup),
     Calls(CallStyle),
     Yaku(YakuCallStyle),
 }
@@ -148,18 +170,26 @@ fn parse_changes(spec: &str) -> Option<Vec<Change>> {
                 }
                 .map(Change::Yaku);
             }
-            HeuristicGroup::ALL
-                .iter()
-                .copied()
-                .find(|group| format!("{group:?}") == name)
-                .map(Change::Without)
+            if let Some(group) = name.strip_prefix("on=") {
+                return find_group(group).map(Change::With);
+            }
+            find_group(name).map(Change::Without)
         })
         .collect()
+}
+
+/// The group named `name`.
+fn find_group(name: &str) -> Option<HeuristicGroup> {
+    HeuristicGroup::ALL
+        .iter()
+        .copied()
+        .find(|group| format!("{group:?}") == name)
 }
 
 fn apply_changes(config: CpuConfig, changes: &[Change]) -> CpuConfig {
     changes.iter().fold(config, |config, change| match *change {
         Change::Without(group) => config.without_group(group),
+        Change::With(group) => config.with_group(group),
         Change::Calls(style) => config.with_call_style(style),
         Change::Yaku(style) => config.with_yaku_calls(style),
     })

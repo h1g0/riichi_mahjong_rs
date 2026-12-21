@@ -142,8 +142,9 @@ pub struct CpuConfig {
     /// Normally true; false restores the pre-heuristics behaviour for
     /// A/B comparison in simulations.
     pub heuristics_enabled: bool,
-    /// Bit mask of [`HeuristicGroup`]s switched off on their own
-    /// (see [`CpuConfig::without_group`]).
+    /// Bit mask of [`HeuristicGroup`]s switched off on their own: those in
+    /// [`HeuristicGroup::OFF_BY_DEFAULT`] and those switched off with
+    /// [`CpuConfig::without_group`].
     disabled_groups: u64,
     /// How the CPU calls; `None` follows the personality (#403). The call
     /// restrictions of the heuristics apply either way.
@@ -161,7 +162,9 @@ impl CpuConfig {
             personality,
             params,
             heuristics_enabled: true,
-            disabled_groups: 0,
+            disabled_groups: HeuristicGroup::OFF_BY_DEFAULT
+                .iter()
+                .fold(0, |mask, &group| mask | group_bit(group)),
             call_style: None,
             yaku_calls: None,
         }
@@ -193,8 +196,18 @@ impl CpuConfig {
         self
     }
 
-    /// Whether `group` applies: heuristics are enabled and the group has not
-    /// been switched off with [`CpuConfig::without_group`].
+    /// Returns a copy with one heuristic group switched on, including a
+    /// group in [`HeuristicGroup::OFF_BY_DEFAULT`], to measure or test it.
+    /// It has no effect while heuristics are disabled.
+    pub fn with_group(mut self, group: HeuristicGroup) -> Self {
+        self.disabled_groups &= !group_bit(group);
+        self
+    }
+
+    /// Whether `group` applies: heuristics are enabled and the group is on.
+    /// A group is on unless it is in [`HeuristicGroup::OFF_BY_DEFAULT`] or
+    /// switched off with [`CpuConfig::without_group`], and
+    /// [`CpuConfig::with_group`] switches it back on.
     pub fn uses(&self, group: HeuristicGroup) -> bool {
         self.heuristics_enabled && self.disabled_groups & group_bit(group) == 0
     }
@@ -217,7 +230,8 @@ impl CpuConfig {
     ///
     /// It stops only when the group is switched off on its own with
     /// [`CpuConfig::without_group`], so that a measurement without the
-    /// group lacks the play itself (#410). A CPU made with
+    /// group lacks the play itself (#410). A group off by default never
+    /// gates base logic this way. A CPU made with
     /// [`CpuConfig::without_heuristics`] keeps the base logic, whatever
     /// groups are switched off. Like [`CpuConfig::applies`], it records
     /// that a group that is on had a say.
