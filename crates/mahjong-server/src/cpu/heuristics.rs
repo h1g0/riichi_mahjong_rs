@@ -1271,6 +1271,47 @@ pub(crate) fn straight_route(
     hand: &[Tile],
     melds: &[Meld],
 ) -> Option<[TileType; 9]> {
+    straight_fits(state, hand, melds)
+        .into_iter()
+        .min_by_key(|fit| fit.missing)
+        .map(|fit| fit.pattern)
+}
+
+/// #404: shanten toward the nearest pattern of [`straight_route`]: the
+/// pattern's missing tiles and what the hand's other tiles need for the
+/// last meld and the pair, less one. A tenpai counts only through a wait
+/// with a copy left that scores a yaku; otherwise the hand is a step away.
+pub(crate) fn straight_route_shanten(
+    state: &CpuGameState,
+    hand: &[Tile],
+    melds: &[Meld],
+) -> Option<i32> {
+    let shanten = straight_fits(state, hand, melds)
+        .iter()
+        .map(|fit| (fit.missing + tiles_for_rest(&fit.rest, 1 - fit.others)) as i32 - 1)
+        .min()?;
+    if shanten > 0 {
+        return Some(shanten);
+    }
+    let visible = state.visible_tile_counts();
+    let winnable = waiting_tiles(hand, melds).iter().any(|&wait| {
+        visible[wait as usize] < 4 && estimate_ron_han(state, hand, melds, wait).is_some()
+    });
+    Some(if winnable { shanten } else { 1 })
+}
+
+/// A pattern of [`straight_route`] that the hand can still make.
+struct StraightFit {
+    pattern: [TileType; 9],
+    /// Pattern tiles neither in the hand nor called
+    missing: u32,
+    /// The hand's tiles outside the pattern, by kind
+    rest: [u8; 34],
+    /// Melds outside the pattern: none or one
+    others: u32,
+}
+
+fn straight_fits(state: &CpuGameState, hand: &[Tile], melds: &[Meld]) -> Vec<StraightFit> {
     let visible = state.visible_tile_counts();
     let mut counts = [0u8; 34];
     for t in hand {
@@ -1290,7 +1331,7 @@ pub(crate) fn straight_route(
         ]
     });
     let straights = (0..3).map(|s: TileType| std::array::from_fn(|i| s * 9 + i as TileType));
-    let mut best: Option<(u32, [TileType; 9])> = None;
+    let mut fits = Vec::new();
     'pattern: for pattern in triples.chain(straights) {
         let sequences = [&pattern[0..3], &pattern[3..6], &pattern[6..9]];
         let mut melded = [false; 3];
@@ -1325,11 +1366,59 @@ pub(crate) fn straight_route(
                 }
             }
         }
-        if missing <= 2 && best.is_none_or(|(m, _)| missing < m) {
-            best = Some((missing, pattern));
+        if missing <= 2 {
+            fits.push(StraightFit {
+                pattern,
+                missing,
+                rest: left,
+                others,
+            });
         }
     }
-    best.map(|(_, pattern)| pattern)
+    fits
+}
+
+/// Tiles still needed to make `need` melds, at most one, and a pair from
+/// the tiles in `counts`.
+fn tiles_for_rest(counts: &[u8; 34], need: u32) -> u32 {
+    let pair = |counts: &[u8; 34]| {
+        if counts.iter().any(|&c| c >= 2) {
+            0
+        } else if counts.iter().any(|&c| c >= 1) {
+            1
+        } else {
+            2
+        }
+    };
+    if need == 0 {
+        return pair(counts);
+    }
+    let mut best = 3 + pair(counts);
+    for t in (0..34).filter(|&t| counts[t] > 0) {
+        let rank = t % 9;
+        let suited = t < 27;
+        // A meld from t: complete, two tiles of one, or t alone.
+        let mut blocks = vec![(vec![t, t, t], 0), (vec![t, t], 1), (vec![t], 2)];
+        if suited && rank <= 6 {
+            blocks.push((vec![t, t + 1, t + 2], 0));
+            blocks.push((vec![t, t + 2], 1));
+        }
+        if suited && rank <= 7 {
+            blocks.push((vec![t, t + 1], 1));
+        }
+        for (tiles, cost) in blocks {
+            let mut left = *counts;
+            let held = tiles.iter().all(|&u| {
+                let ok = left[u] > 0;
+                left[u] = left[u].saturating_sub(1);
+                ok
+            });
+            if held {
+                best = best.min(cost + pair(&left));
+            }
+        }
+    }
+    best
 }
 
 /// Penalty for discarding a tile an open hand's only yaku, a Mixed Triple

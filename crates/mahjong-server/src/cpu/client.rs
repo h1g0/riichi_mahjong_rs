@@ -952,21 +952,28 @@ impl CpuClient {
     /// With [`HeuristicGroup::OpenHandYaku`] active, the hand after the call
     /// is measured by the distance to a tenpai that carries a yaku, and so is
     /// the hand before it once it is open (#414). A closed hand can still win
-    /// with riichi, so its plain shanten stands. So does that of a hand that
-    /// can still make a Mixed Triple Sequence or Pure Straight, when
-    /// [`YakuCallStyle::Broad`] counts those as yaku (#404).
+    /// with riichi, so its plain shanten stands. With
+    /// [`YakuCallStyle::Broad`], the distance to a Mixed Triple Sequence or
+    /// Pure Straight counts as a route to a yaku too (#404).
     fn call_reduces_shanten(&self, hand_after: &[Tile], melds_after: &[Meld]) -> bool {
         let yaku_aware = self.config.applies(HeuristicGroup::OpenHandYaku);
         let broad = self.config.yaku_calls == Some(YakuCallStyle::Broad);
         let shanten = |hand: &[Tile], melds: &[Meld], needs_yaku: bool| {
-            if needs_yaku
-                && !(broad && heuristics::straight_route(&self.state, hand, melds).is_some())
-            {
-                yaku_route::yaku_aware_shanten(hand, melds, &self.state)
-            } else {
-                calc_shanten_number(&Hand::new_with_melds(hand.to_vec(), melds.to_vec(), None))
-                    .as_i32()
+            if !needs_yaku {
+                return calc_shanten_number(&Hand::new_with_melds(
+                    hand.to_vec(),
+                    melds.to_vec(),
+                    None,
+                ))
+                .as_i32();
             }
+            let yaku = yaku_route::yaku_aware_shanten(hand, melds, &self.state);
+            if broad
+                && let Some(straight) = heuristics::straight_route_shanten(&self.state, hand, melds)
+            {
+                return yaku.min(straight);
+            }
+            yaku
         };
 
         let melds = self.state.my_melds_for_analysis();
