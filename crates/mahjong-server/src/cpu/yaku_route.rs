@@ -33,17 +33,22 @@ pub(crate) fn yaku_aware_shanten(hand: &[Tile], melds: &[Meld], state: &CpuGameS
 /// `hand` is the concealed part after a discard. The routes are the ones a
 /// call is judged by (#162): a value-honour triplet, All Simples, a flush
 /// and All Triplets. Rarer yaku only count once the hand is tenpai, where
-/// the waits can simply be scored.
+/// the waits can simply be scored. A tenpai counts only through a wait
+/// that still has a copy left and scores a yaku.
 pub(crate) fn yaku_shanten(hand: &[Tile], melds: &[Meld], state: &CpuGameState) -> Option<i32> {
     let shape = normal_shanten(hand.to_vec(), melds.to_vec());
-    if shape <= 0
-        && waiting_tiles(hand, melds)
-            .iter()
-            .any(|&wait| estimate_ron_han(state, hand, melds, wait).is_some())
-    {
-        return Some(shape);
+    if shape <= 0 {
+        let visible = state.visible_tile_counts();
+        if waiting_tiles(hand, melds).iter().any(|&wait| {
+            visible[wait as usize] < 4 && estimate_ron_han(state, hand, melds, wait).is_some()
+        }) {
+            return Some(shape);
+        }
     }
 
+    // A tenpai without such a wait has to change its wait, so no route can
+    // put it at zero.
+    let least = if shape <= 0 { 1 } else { 0 };
     [
         value_honour_shanten(hand, melds, state),
         all_simples_shanten(hand, melds, state),
@@ -53,6 +58,7 @@ pub(crate) fn yaku_shanten(hand: &[Tile], melds: &[Meld], state: &CpuGameState) 
     .into_iter()
     .flatten()
     .min()
+    .map(|route| route.max(least))
 }
 
 /// Shanten with one value honour as a triplet: one already held, or a pair
@@ -206,6 +212,31 @@ mod tests {
             Tile::S4,
         ]);
         assert_eq!(yaku_shanten(&hand, &[chi(Tile::S5)], &state()), Some(1));
+    }
+
+    #[test]
+    fn test_tenpai_on_a_dead_wait_is_not_tenpai() {
+        // Review of #433: an open White pon waiting only on S6. The pon is a
+        // yaku, but with all four S6 in the river the hand cannot win.
+        let hand = tiles(&[
+            Tile::M1,
+            Tile::M2,
+            Tile::M3,
+            Tile::P4,
+            Tile::P5,
+            Tile::P6,
+            Tile::S1,
+            Tile::S1,
+            Tile::S5,
+            Tile::S7,
+        ]);
+        let melds = [triplet(Tile::Z5)];
+        let mut state = state();
+        assert_eq!(yaku_shanten(&hand, &melds, &state), Some(0));
+
+        state.all_discards[1] = tiles(&[Tile::S6; 4]);
+        assert_eq!(yaku_shanten(&hand, &melds, &state), Some(1));
+        assert_eq!(yaku_aware_shanten(&hand, &melds, &state), 1);
     }
 
     #[test]
