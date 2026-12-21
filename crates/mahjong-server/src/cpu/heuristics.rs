@@ -1399,14 +1399,14 @@ pub(crate) fn straight_route_shanten(
     hand: &[Tile],
     melds: &[Meld],
 ) -> Option<i32> {
+    let visible = state.visible_tile_counts();
     let shanten = straight_fits(state, hand, melds)
         .iter()
-        .map(|fit| (fit.missing + tiles_for_rest(&fit.rest, 1 - fit.others)) as i32 - 1)
+        .map(|fit| (fit.missing + tiles_for_rest(&fit.rest, 1 - fit.others, &visible)) as i32 - 1)
         .min()?;
     if shanten > 0 {
         return Some(shanten);
     }
-    let visible = state.visible_tile_counts();
     let winnable = waiting_tiles(hand, melds).iter().any(|&wait| {
         visible[wait as usize] < 4 && estimate_ron_han(state, hand, melds, wait).is_some()
     });
@@ -1492,12 +1492,18 @@ fn straight_fits(state: &CpuGameState, hand: &[Tile], melds: &[Meld]) -> Vec<Str
 }
 
 /// Tiles still needed to make `need` melds, at most one, and a pair from
-/// the tiles in `counts`.
-fn tiles_for_rest(counts: &[u8; 34], need: u32) -> u32 {
+/// the tiles in `counts`. A block counts only if the tiles that complete it
+/// still have copies left beyond `visible`.
+fn tiles_for_rest(counts: &[u8; 34], need: u32, visible: &[u8; 34]) -> u32 {
+    let drawable = |tiles: &[usize]| {
+        tiles
+            .iter()
+            .all(|&u| usize::from(visible[u]) + tiles.iter().filter(|&&v| v == u).count() <= 4)
+    };
     let pair = |counts: &[u8; 34]| {
         if counts.iter().any(|&c| c >= 2) {
             0
-        } else if counts.iter().any(|&c| c >= 1) {
+        } else if (0..34).any(|t| counts[t] == 1 && drawable(&[t])) {
             1
         } else {
             2
@@ -1510,24 +1516,49 @@ fn tiles_for_rest(counts: &[u8; 34], need: u32) -> u32 {
     for t in (0..34).filter(|&t| counts[t] > 0) {
         let rank = t % 9;
         let suited = t < 27;
-        // A meld from t: complete, two tiles of one, or t alone.
-        let mut blocks = vec![(vec![t, t, t], 0), (vec![t, t], 1), (vec![t], 2)];
-        if suited && rank <= 6 {
-            blocks.push((vec![t, t + 1, t + 2], 0));
-            blocks.push((vec![t, t + 2], 1));
+        // A meld from t, by the tiles held and the ways to complete it:
+        // complete, two tiles of one, or t alone.
+        let mut blocks = vec![(vec![t, t, t], vec![vec![]]), (vec![t, t], vec![vec![t]])];
+        let mut alone = vec![vec![t, t]];
+        if suited {
+            if rank >= 2 {
+                alone.push(vec![t - 2, t - 1]);
+            }
+            if (1..=7).contains(&rank) {
+                alone.push(vec![t - 1, t + 1]);
+            }
+            if rank <= 6 {
+                alone.push(vec![t + 1, t + 2]);
+                blocks.push((vec![t, t + 1, t + 2], vec![vec![]]));
+                blocks.push((vec![t, t + 2], vec![vec![t + 1]]));
+            }
+            if rank <= 7 {
+                let mut ends = Vec::new();
+                if rank >= 1 {
+                    ends.push(vec![t - 1]);
+                }
+                if rank <= 6 {
+                    ends.push(vec![t + 2]);
+                }
+                blocks.push((vec![t, t + 1], ends));
+            }
         }
-        if suited && rank <= 7 {
-            blocks.push((vec![t, t + 1], 1));
-        }
-        for (tiles, cost) in blocks {
+        blocks.push((vec![t], alone));
+        for (tiles, completions) in blocks {
             let mut left = *counts;
             let held = tiles.iter().all(|&u| {
                 let ok = left[u] > 0;
                 left[u] = left[u].saturating_sub(1);
                 ok
             });
-            if held {
-                best = best.min(cost + pair(&left));
+            if held
+                && let Some(cost) = completions
+                    .iter()
+                    .filter(|draws| drawable(draws))
+                    .map(Vec::len)
+                    .min()
+            {
+                best = best.min(cost as u32 + pair(&left));
             }
         }
     }
