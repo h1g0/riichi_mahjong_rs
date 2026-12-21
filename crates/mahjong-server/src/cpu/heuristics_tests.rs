@@ -2529,6 +2529,41 @@ fn test_judge_push_counts_only_open_waits_with_a_yaku() {
 }
 
 #[test]
+fn test_judge_push_values_only_live_waits() {
+    // Review of #437: with two S4 indicators the S5 wait is worth five
+    // han and the S2 wait three. Once the S5 is gone (one in the chi,
+    // three in the river), only the cheap bad-shape S2 wait can win.
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let hand = [
+        Tile::M2,
+        Tile::M3,
+        Tile::M4,
+        Tile::P4,
+        Tile::P5,
+        Tile::P6,
+        Tile::P8,
+        Tile::P8,
+        Tile::S3,
+        Tile::S4,
+    ];
+    let mut state = open_tenpai_state(&hand, Tile::Z1);
+    state.dora_indicators = vec![Tile::new(Tile::S4); 2];
+    let judge = |state: &CpuGameState| {
+        judge_push(
+            &CallContext {
+                state,
+                config: &config,
+            },
+            1,
+        )
+    };
+    assert_eq!(judge(&state), PushJudgement::Push);
+
+    state.all_discards[3] = vec![Tile::new(Tile::S5); 3];
+    assert_eq!(judge(&state), PushJudgement::Fold);
+}
+
+#[test]
 fn test_judge_push_leader_folds_only_with_a_lead() {
     // #431: the four cases from the issue, then the 4,000-point
     // threshold; a tanyao-pinfu 5-8s wait.
