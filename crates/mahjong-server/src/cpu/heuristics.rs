@@ -154,6 +154,9 @@ heuristic_groups! {
     /// In the final hand, decide riichi by the placement a win reaches
     /// (#428). Off by default.
     FinalRoundRiichi,
+    /// Far behind, weigh hand value more in discards, and from the second
+    /// half pass on cheap calls (#430). Off by default.
+    FarBehindValue,
 }
 
 impl HeuristicGroup {
@@ -180,6 +183,10 @@ impl HeuristicGroup {
         // of its three rules alone and one that leaves the dealer out,
         // lost points too.
         HeuristicGroup::FinalRoundRiichi,
+        // #430: 0.001 ± 0.005 worse in average placement, and 20 ± 50
+        // points a game fewer (2,000 pairs). The call rule alone, and a
+        // discard weight of 5, made no difference either.
+        HeuristicGroup::FarBehindValue,
     ];
 }
 
@@ -307,6 +314,13 @@ pub const DISCARD_HEURISTICS: &[DiscardHeuristic] = &[
         min_level: CpuLevel::Normal,
         group: HeuristicGroup::KeepSafeTile,
         apply: keep_safe_tile_penalty,
+    },
+    // #430: far behind, keep the value (normal+, off by default).
+    DiscardHeuristic {
+        name: "far-behind-value",
+        min_level: CpuLevel::Normal,
+        group: HeuristicGroup::FarBehindValue,
+        apply: far_behind_value_bonus,
     },
     // #404: an open hand keeps the tiles of its straight-type yaku, with
     // YakuCallStyle::Broad (normal+).
@@ -550,6 +564,19 @@ fn push_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
         return 0.0;
     }
     c.safety * PUSH_SAFETY_WEIGHT
+}
+
+/// Extra weight of hand value in discards while far behind (#430), on top
+/// of the personality's `value_weight`.
+const FAR_BEHIND_VALUE_WEIGHT: f64 = 2.0;
+
+/// #430: far behind, a cheap win barely helps, so discards keep dora,
+/// value honours and tanyao.
+fn far_behind_value_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
+    if !ctx.attacking || !is_far_behind(ctx.state) {
+        return 0.0;
+    }
+    c.estimated_value * FAR_BEHIND_VALUE_WEIGHT
 }
 
 /// Penalty for discarding the hand's last safe tile before tenpai (#400):
@@ -1214,6 +1241,13 @@ pub fn judge_pon(ctx: &CallContext, called_tile: Tile) -> CallJudgement {
         {
             return CallJudgement::Forbid;
         }
+
+        if ctx.config.level >= CpuLevel::Normal
+            && is_cheap_far_behind_call(ctx.state, &hand_after, &melds_after)
+            && ctx.config.applies(HeuristicGroup::FarBehindValue)
+        {
+            return CallJudgement::Forbid;
+        }
     }
 
     if is_yakuhai(
@@ -1508,6 +1542,13 @@ pub fn judge_chi(ctx: &CallContext, called_tile: Tile, hand_tiles: [Tile; 2]) ->
         if ctx.config.level >= CpuLevel::Normal
             && is_cheap_distant_call(ctx.state, &hand_after, &melds_after, ctx.config)
             && ctx.config.applies(HeuristicGroup::CheapDistantCall)
+        {
+            return CallJudgement::Forbid;
+        }
+
+        if ctx.config.level >= CpuLevel::Normal
+            && is_cheap_far_behind_call(ctx.state, &hand_after, &melds_after)
+            && ctx.config.applies(HeuristicGroup::FarBehindValue)
         {
             return CallJudgement::Forbid;
         }
@@ -2182,10 +2223,31 @@ fn is_cheap_distant_call(
         return false;
     }
 
+    !has_value_element(state, hand_after, melds_after)
+}
+
+/// #430 (normal+): far behind in the second half, a call without a value
+/// element cannot win back enough, however close it brings the hand. Early
+/// on, the two-step rule of [`is_cheap_distant_call`] is enough. The dealer
+/// is exempt: continuation has value.
+fn is_cheap_far_behind_call(
+    state: &CpuGameState,
+    hand_after: &[Tile],
+    melds_after: &[Meld],
+) -> bool {
+    state.my_seat_wind != Wind::East
+        && state.is_second_half()
+        && is_far_behind(state)
+        && !has_value_element(state, hand_after, melds_after)
+}
+
+/// Whether the hand after a call holds dora, a value-honour pair or
+/// better, or a flush.
+fn has_value_element(state: &CpuGameState, hand_after: &[Tile], melds_after: &[Meld]) -> bool {
     // Value elements: dora, red fives and extracted North tiles.
     let meld_tiles: Vec<Tile> = melds_after.iter().flat_map(Meld::expanded_tiles).collect();
     if count_dora(hand_after.iter().chain(&meld_tiles), state) + pei_dora_count(state) > 0 {
-        return false;
+        return true;
     }
     let mut counts = [0u8; 34];
     for t in hand_after.iter().chain(&meld_tiles) {
@@ -2195,7 +2257,7 @@ fn is_cheap_distant_call(
     // Value element: a value-honour pair or better.
     for yh in get_yakuhai_types(state.my_seat_wind, state.round_wind) {
         if counts[yh as usize] >= 2 {
-            return false;
+            return true;
         }
     }
 
@@ -2206,7 +2268,7 @@ fn is_cheap_distant_call(
             suits_used[tile_type / 9] = true;
         }
     }
-    suits_used.iter().filter(|&&u| u).count() > 1
+    suits_used.iter().filter(|&&u| u).count() <= 1
 }
 
 /// Builds the hand and melds after a pon; `None` when the hand lacks
