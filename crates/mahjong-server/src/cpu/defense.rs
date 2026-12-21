@@ -1072,8 +1072,8 @@ mod tests {
         // three opponents at a low weight.
         let mut state = CpuGameState::new();
         state.my_seat_wind = Wind::East;
-        for i in 1..4 {
-            state.all_discards[i] = tiles(&[Tile::S5]);
+        for discards in state.all_discards.iter_mut().skip(1) {
+            *discards = tiles(&[Tile::S5]);
         }
         let config = test_config();
         let safety = |state: &CpuGameState, t: TileType, config: &CpuConfig| {
