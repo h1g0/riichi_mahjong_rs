@@ -127,6 +127,9 @@ heuristic_groups! {
     EndgameFold,
     /// Chase a formal tenpai near the exhaustive draw (#184, #185).
     Keishiki,
+    /// Near the exhaustive draw, call for a formal tenpai even without a
+    /// yaku, given a safe discard against any threat (#409).
+    KeishikiCall,
     /// A second-half leader avoids deal-ins above all (#188).
     TopFold,
     /// Final-round gaps, being far behind, the dealer seat and the stakes on
@@ -423,7 +426,7 @@ fn defense_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
         // #184 (normal+): near the exhaustive draw, chase a formal tenpai
         // while still discarding safe-ish tiles.
         if ctx.config.level >= CpuLevel::Normal
-            && ctx.state.remaining_tiles <= 8
+            && ctx.state.remaining_tiles <= KEISHIKI_TILES
             && ctx.config.uses(HeuristicGroup::Keishiki)
         {
             weight = 150.0;
@@ -505,17 +508,17 @@ fn yakuman_guard_penalty(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
     -YAKUMAN_FEED_PENALTY
 }
 
-/// Tiles left in the wall at or below which an open hand stops steering
-/// toward a yaku: a tenpai without one still earns the exhaustive-draw
-/// payment (#409).
-const OPEN_HAND_YAKU_LATE_TILES: usize = 8;
+/// Tiles left in the wall at or below which a formal tenpai is worth
+/// chasing: a tenpai without a yaku still earns the exhaustive-draw
+/// payment (#184, #409).
+pub(crate) const KEISHIKI_TILES: usize = 8;
 
 /// #414: ranks an open hand's discards by the distance to a tenpai that
 /// carries a yaku instead of the plain shanten.
 fn open_hand_yaku_penalty(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
     let state = ctx.state;
     if !ctx.attacking
-        || state.remaining_tiles <= OPEN_HAND_YAKU_LATE_TILES
+        || state.remaining_tiles <= KEISHIKI_TILES
         || !state.my_melds().iter().any(|m| m.from != MeldFrom::Myself)
     {
         return 0.0;
@@ -827,6 +830,8 @@ fn discard_adjustment_with(
 /// - Fewer than four pairs means standard (#154).
 /// - Even with four pairs, standard wins when it is closer or the pairs
 ///   sit in composite shapes (#155).
+/// - Five or more pairs closer than the standard form, a seven-pairs
+///   tenpai included, mean seven pairs (#418).
 /// - When most pairs are "stiff" (honours, terminals, isolated suit
 ///   pairs that cannot extend sideways), head for seven pairs (#156).
 ///
@@ -856,6 +861,11 @@ pub(crate) fn preferred_form(state: &CpuGameState, allow_kokushi: bool) -> Form 
     let normal = calc_shanten_number_by_form(&hand, Form::Normal);
     if seven_pairs > normal {
         return Form::Normal;
+    }
+    // #418: five or more pairs closer than the normal hand, a seven-pairs
+    // tenpai included, are past the stage where pair quality decides.
+    if pairs.len() >= 5 && seven_pairs < normal {
+        return Form::SevenPairs;
     }
 
     // Pair quality: mostly stiff pairs leans seven pairs.
@@ -1128,6 +1138,53 @@ pub fn judge_chi(ctx: &CallContext, called_tile: Tile, hand_tiles: [Tile; 2]) ->
     }
 
     CallJudgement::Neutral
+}
+
+/// Smallest safety of the discard after a formal-tenpai call while an
+/// opponent shows a threat (#409).
+const KEISHIKI_CALL_MIN_SAFETY: f64 = 0.8;
+
+/// #409 (normal+): whether a call near the exhaustive draw takes a formal
+/// tenpai.
+///
+/// A tenpai earns the draw payment even without a yaku, so the yakuless
+/// and personality call rules give way when the call turns a hand that is
+/// not tenpai into one, and, with a threat shown, a discard that keeps the
+/// tenpai is safe. A fourth meld stays forbidden (#166).
+pub(crate) fn is_keishiki_call(
+    ctx: &CallContext,
+    hand_after: &[Tile],
+    melds_after: &[Meld],
+) -> bool {
+    let state = ctx.state;
+    if ctx.config.level < CpuLevel::Normal
+        || !ctx.config.uses(HeuristicGroup::KeishikiCall)
+        || state.remaining_tiles > KEISHIKI_TILES
+        || (state.my_melds().len() >= 3 && ctx.config.uses(HeuristicGroup::AvoidBareTanki))
+    {
+        return false;
+    }
+    let before = Hand::new_with_melds(state.my_hand.clone(), state.my_melds_for_analysis(), None);
+    if calc_shanten_number(&before).is_ready_or_won() {
+        return false;
+    }
+
+    let threat = defense::any_threat(state, ctx.config);
+    let forbidden = melds_after
+        .last()
+        .map(Meld::forbidden_swap_tiles)
+        .unwrap_or_default();
+    (0..hand_after.len()).any(|i| {
+        let tile = hand_after[i];
+        if forbidden.contains(&tile.get()) {
+            return false;
+        }
+        let mut rest = hand_after.to_vec();
+        rest.remove(i);
+        calc_shanten_number(&Hand::new_with_melds(rest, melds_after.to_vec(), None)).is_ready()
+            && (!threat
+                || defense::evaluate_safety(tile, state, ctx.config) >= KEISHIKI_CALL_MIN_SAFETY)
+    })
 }
 
 /// Heuristic verdict on a concealed kan (#167, normal+).
@@ -1532,6 +1589,11 @@ pub(crate) fn estimate_ron_han(
     Some(result.han + dora)
 }
 
+/// Largest lead over second place at which a final-hand leader still
+/// makes cheap calls to end the game (#429). With more, it stays closed
+/// and can defend (#188); measured, the cap did slightly better than none.
+const FINAL_LEADER_CALL_MAX_LEAD: i32 = 8000;
+
 /// #165 (normal+): whether the call is cheap and distant.
 ///
 /// A call that still leaves 2+ shanten with no value element (dora, red
@@ -1539,8 +1601,8 @@ pub(crate) fn estimate_ron_han(
 /// is suppressed. The dealer is exempt: continuation has value.
 ///
 /// Score-situation adjustments (#187/#191):
-/// - final hand where even a cheap win climbs a place: speed wins
-///   (exemption);
+/// - final hand where even a cheap win climbs a place, or keeps first
+///   place by a lead of a mangan or less (#429): speed wins (exemption);
 /// - big table stakes raise cheap wins' value (strong, exemption);
 /// - final hand needing a mangan-class win: suppress cheap calls even
 ///   when close (tightening).
@@ -1555,9 +1617,14 @@ fn is_cheap_distant_call(
         return false;
     }
 
+    // #187, #429: in the final hand, a win that climbs a place, or any
+    // win while leading by a mangan or less, is all that counts.
     if situation
         && state.is_final_round()
-        && state.gap_to_next_rank().is_some_and(|gap| gap <= 3900)
+        && match state.gap_to_next_rank() {
+            Some(gap) => gap <= 3900,
+            None => state.lead_over_next() <= FINAL_LEADER_CALL_MAX_LEAD,
+        }
     {
         return false;
     }
