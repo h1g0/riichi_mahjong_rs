@@ -3504,3 +3504,99 @@ fn test_judge_pon_refuses_a_call_with_no_live_tile_after_it() {
     assert_eq!(judge(&state, &default), CallJudgement::Neutral);
     assert_eq!(judge(&state, &live_tiles), CallJudgement::Forbid);
 }
+
+// --- Final-hand riichi by placement (#428, off by default) ---
+
+/// The issue's hand: 2-3-4m, 2-3-4p, 4-5-6p, 2s pair and 6-7s, waiting on
+/// 5s-8s with All Simples and Pinfu, after discarding West.
+const FINAL_ROUND_TENPAI: [u32; 13] = [
+    Tile::M2,
+    Tile::M3,
+    Tile::M4,
+    Tile::P2,
+    Tile::P3,
+    Tile::P4,
+    Tile::P4,
+    Tile::P5,
+    Tile::P6,
+    Tile::S2,
+    Tile::S2,
+    Tile::S6,
+    Tile::S7,
+];
+
+/// South in the final hand of four, with South's score second in
+/// `scores` order (East, South, West, North).
+fn final_round_state(hand: &[u32], scores: [i32; 4]) -> CpuGameState {
+    let mut state = riichi_state(hand, Tile::Z3);
+    state.my_seat_wind = Wind::South;
+    state.round_number = 3;
+    state.total_rounds = 4;
+    state.scores = scores;
+    state
+}
+
+fn final_round_judgements(state: &CpuGameState) -> (RiichiJudgement, RiichiJudgement) {
+    let default = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let final_round = default.clone().with_group(HeuristicGroup::FinalRoundRiichi);
+    let judge = |config: &CpuConfig| judge_riichi(&CallContext { state, config }, None);
+    (judge(&default), judge(&final_round))
+}
+
+#[test]
+fn test_final_round_riichi_is_off_by_default() {
+    for level in [CpuLevel::Normal, CpuLevel::Strong] {
+        let config = CpuConfig::new(level, CpuPersonality::Balanced);
+        assert!(!config.uses(HeuristicGroup::FinalRoundRiichi), "{level:?}");
+    }
+}
+
+#[test]
+fn test_final_round_riichi_leader_stays_closed() {
+    // #428: leading by 20,000, any win ends the game first, so riichi only
+    // pays the deposit. The default CPU declares on the good wait (#169).
+    let state = final_round_state(&FINAL_ROUND_TENPAI, [15000, 45000, 25000, 15000]);
+    assert_eq!(
+        final_round_judgements(&state),
+        (RiichiJudgement::Declare, RiichiJudgement::Damaten)
+    );
+
+    // Before the final hand, the group does nothing.
+    let mut earlier = state;
+    earlier.round_number = 2;
+    assert_eq!(
+        final_round_judgements(&earlier),
+        (RiichiJudgement::Declare, RiichiJudgement::Declare)
+    );
+}
+
+#[test]
+fn test_final_round_riichi_declares_when_only_riichi_climbs() {
+    // #428: second, 10,000 behind, with three dora (2p, and the 2s pair).
+    // A damaten win is a mangan, 8,000; with riichi it is a haneman,
+    // 12,000, enough off anyone. The default CPU stays closed on the
+    // mangan (#170).
+    let mut state = final_round_state(&FINAL_ROUND_TENPAI, [35000, 25000, 20000, 20000]);
+    state.dora_indicators = tiles(&[Tile::P1, Tile::S1]);
+    assert_eq!(
+        final_round_judgements(&state),
+        (RiichiJudgement::Damaten, RiichiJudgement::Declare)
+    );
+
+    // Deposits on the table count: two leave the mangan level with the
+    // leader, three put it ahead, so damaten is enough.
+    state.riichi_sticks = 2;
+    assert_eq!(final_round_judgements(&state).1, RiichiJudgement::Declare);
+    state.riichi_sticks = 3;
+    assert_eq!(final_round_judgements(&state).1, RiichiJudgement::Damaten);
+}
+
+#[test]
+fn test_final_round_riichi_yakuless_leader_still_declares() {
+    // #428: a leader without a yaku can only win with riichi (#168).
+    let state = final_round_state(&NO_YAKU_TENPAI, [15000, 45000, 25000, 15000]);
+    assert_eq!(
+        final_round_judgements(&state),
+        (RiichiJudgement::Declare, RiichiJudgement::Declare)
+    );
+}

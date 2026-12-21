@@ -12,7 +12,9 @@ use mahjong_core::hand_info::hand_analyzer::{
 };
 use mahjong_core::hand_info::meld::{Meld, MeldFrom, MeldType};
 use mahjong_core::hand_info::status::Status;
-use mahjong_core::scoring::score::calculate_score;
+use mahjong_core::scoring::score::{
+    ScoreRank, calculate_base_points, calculate_score, determine_rank, round_up_to_100,
+};
 use mahjong_core::settings::Settings;
 use mahjong_core::tile::{Tile, TileType, Wind, dora_indicator_to_dora_in};
 use mahjong_core::winning_hand::name::Form;
@@ -149,6 +151,9 @@ heuristic_groups! {
     /// closed hand can draw itself, and the chi that leaves the most tiles
     /// to draw (#402). Off by default.
     LiveTileCalls,
+    /// In the final hand, decide riichi by the placement a win reaches
+    /// (#428). Off by default.
+    FinalRoundRiichi,
 }
 
 impl HeuristicGroup {
@@ -170,6 +175,11 @@ impl HeuristicGroup {
         // can draw cost 0.6 points of win rate; without that part it made
         // no difference (+0.000 ± 0.003, 40 ± 31 points fewer).
         HeuristicGroup::LiveTileCalls,
+        // #428: 0.012 ± 0.005 worse in average placement, and 210 ± 37
+        // points a game fewer (2,000 pairs). Every narrower version, each
+        // of its three rules alone and one that leaves the dealer out,
+        // lost points too.
+        HeuristicGroup::FinalRoundRiichi,
     ];
 }
 
@@ -1909,6 +1919,17 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
         return RiichiJudgement::Declare;
     }
 
+    // #428: in the final hand, the placement a win reaches decides. `uses`
+    // comes first, as the estimate scores every wait twice.
+    if ctx.config.level >= CpuLevel::Normal
+        && ctx.state.is_final_round()
+        && ctx.config.uses(HeuristicGroup::FinalRoundRiichi)
+        && let Some(judgement) = final_round_riichi(ctx.state, &remaining, &melds, &waits, &values)
+        && ctx.config.applies(HeuristicGroup::FinalRoundRiichi)
+    {
+        return judgement;
+    }
+
     // #170: mangan-class on every wait even damaten - skip the deposit
     // and deal-in risk and stay easy to win off discards. When far
     // behind, growing the hand matters more, so declare instead (#189).
@@ -1957,6 +1978,42 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
     RiichiJudgement::Neutral
 }
 
+/// #428: final-hand riichi verdict from the placement a win reaches.
+///
+/// A ron off a third party is assumed: it is the smallest swing, and any
+/// opponent may deal in. When leading, any win keeps first place, so a
+/// yaku on every wait makes riichi pointless. Otherwise damaten wins when
+/// it already climbs a place on every wait, and riichi when only it does.
+/// `None` defers to the other judgements.
+fn final_round_riichi(
+    state: &CpuGameState,
+    remaining: &[Tile],
+    melds: &[Meld],
+    waits: &[TileType],
+    values: &[Option<u32>],
+) -> Option<RiichiJudgement> {
+    let Some(gap) = state.gap_to_next_rank() else {
+        return values
+            .iter()
+            .all(Option::is_some)
+            .then_some(RiichiJudgement::Damaten);
+    };
+    let stakes = state.riichi_sticks as i32 * 1000 + state.honba as i32 * 300;
+    let climbs = |riichi: bool| {
+        waits.iter().all(|&wait| {
+            estimate_ron_points(state, remaining, melds, wait, riichi)
+                .is_some_and(|points| points + stakes > gap)
+        })
+    };
+    if climbs(false) {
+        Some(RiichiJudgement::Damaten)
+    } else if climbs(true) {
+        Some(RiichiJudgement::Declare)
+    } else {
+        None
+    }
+}
+
 /// Total remaining copies of a 13-tile hand's waits; used to pick the
 /// widest tenpai when choosing the riichi declaration discard.
 pub(crate) fn remaining_wait_count(remaining: &[Tile], melds: &[Meld], visible: &[u8; 34]) -> u32 {
@@ -1985,6 +2042,44 @@ pub(crate) fn estimate_ron_han(
     melds: &[Meld],
     wait: TileType,
 ) -> Option<u32> {
+    estimate_ron(state, remaining, melds, wait, false).map(|ron| ron.han)
+}
+
+/// Estimated points of a hypothetical ron win, with or without a riichi
+/// declaration; `None` when the hand cannot ron (#428). Honba and riichi
+/// sticks are not included; ura dora and ippatsu are excluded.
+pub(crate) fn estimate_ron_points(
+    state: &CpuGameState,
+    remaining: &[Tile],
+    melds: &[Meld],
+    wait: TileType,
+    riichi: bool,
+) -> Option<i32> {
+    let ron = estimate_ron(state, remaining, melds, wait, riichi)?;
+    let rank = determine_rank(ron.han, ron.fu, ron.yakuman);
+    let base = calculate_base_points(ron.han, ron.fu, rank);
+    let multiplier = if state.my_seat_wind == Wind::East {
+        6
+    } else {
+        4
+    };
+    Some(round_up_to_100(base * multiplier) as i32)
+}
+
+/// Han (dora included) and fu of a hypothetical ron win.
+struct RonEstimate {
+    han: u32,
+    fu: u32,
+    yakuman: bool,
+}
+
+fn estimate_ron(
+    state: &CpuGameState,
+    remaining: &[Tile],
+    melds: &[Meld],
+    wait: TileType,
+    riichi: bool,
+) -> Option<RonEstimate> {
     let win_tile = Tile::new(wait);
     let hand = Hand::new_with_melds(remaining.to_vec(), melds.to_vec(), Some(win_tile));
     let analyzer = HandAnalyzer::new(&hand).ok()?;
@@ -1994,6 +2089,7 @@ pub(crate) fn estimate_ron_han(
 
     let mut status = Status::new();
     status.is_self_drawn = false;
+    status.has_claimed_riichi = riichi;
     status.seat_wind = state.my_seat_wind;
     status.round_wind = state.round_wind;
     status.has_claimed_open = melds.iter().any(|m| m.from != MeldFrom::Myself);
@@ -2023,7 +2119,11 @@ pub(crate) fn estimate_ron_han(
         state,
     ) + pei_dora_count(state);
 
-    Some(result.han + dora)
+    Some(RonEstimate {
+        han: result.han + dora,
+        fu: result.fu,
+        yakuman: result.rank == ScoreRank::Yakuman,
+    })
 }
 
 /// Largest lead over second place at which a final-hand leader still
