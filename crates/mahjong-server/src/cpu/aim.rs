@@ -491,10 +491,21 @@ impl Shape {
 /// from a loose tile and two from nothing. With every block allowed, this
 /// less one is the plain standard-form shanten.
 fn tiles_to_win(counts: &[u8; 34], need: u32, shape: Shape, visible: &[u8; 34]) -> u32 {
+    // An outside sequence is 123 or 789 in a suit; one can still be made
+    // when each of its tiles is held or has a copy left.
+    let sequence_possible = (0..3).any(|suit| {
+        [0, 6].iter().any(|&start| {
+            (0..3).all(|i| {
+                let t = suit * 9 + start + i;
+                counts[t] > 0 || visible[t] < 4
+            })
+        })
+    });
     let mut search = Search {
         shape,
         visible,
         need,
+        sequence_possible,
         best: u32::MAX,
     };
     let mut counts = *counts;
@@ -516,6 +527,8 @@ struct Search<'a> {
     shape: Shape,
     visible: &'a [u8; 34],
     need: u32,
+    /// Whether a meld still to make can become an outside sequence
+    sequence_possible: bool,
     best: u32,
 }
 
@@ -532,8 +545,9 @@ impl Search<'_> {
             }
         );
         // Without a sequence among the blocks, a meld still to make has to
-        // be one. With none left, other decompositions free tiles for it.
-        if needs_sequence && !p.sequence && empty == 0 {
+        // be one, and one has to be possible. With no meld left to make,
+        // other decompositions free tiles for it.
+        if needs_sequence && !p.sequence && (empty == 0 || !self.sequence_possible) {
             return u32::MAX;
         }
         cost

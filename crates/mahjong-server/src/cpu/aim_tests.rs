@@ -287,6 +287,25 @@ fn test_outside_hand_needs_a_sequence() {
 }
 
 #[test]
+fn test_outside_hand_needs_a_sequence_it_can_still_make() {
+    // Review of #449: with 1m, 9m and 1p called and 11s 99s in hand, the
+    // last meld has to be 123 or 789 in some suit. Once every 2 and 8 is
+    // gone, none can be made.
+    let melds = [pon(Tile::M1), pon(Tile::M9), pon(Tile::P1)];
+    let hand = tiles(&[Tile::S1, Tile::S1, Tile::S9, Tile::S9]);
+    let mut visible = [0u8; 34];
+    for target in [TargetYaku::OutsideHand, TargetYaku::PureOutsideHand] {
+        assert_eq!(target_cost(target, &hand, &melds, &visible), Some(2));
+    }
+    for t in [Tile::M2, Tile::M8, Tile::P2, Tile::P8, Tile::S2, Tile::S8] {
+        visible[t as usize] = 4;
+    }
+    for target in [TargetYaku::OutsideHand, TargetYaku::PureOutsideHand] {
+        assert_eq!(target_cost(target, &hand, &melds, &visible), None);
+    }
+}
+
+#[test]
 fn test_outside_partial_needs_its_completing_tile() {
     // Review of #449: 23p only completes to 123p, so once every 1p is
     // gone the hand is no longer one tile from winning.
