@@ -2741,7 +2741,44 @@ fn test_broad_yaku_calls_chi_for_a_straight() {
         matches!(action, Some(ClientAction::Chi { .. }))
     };
 
-    assert!(chi(Some(YakuCallStyle::Broad)));
+    assert!(chi(Some(YakuCallStyle::Broad)), "straight");
     assert!(!chi(Some(YakuCallStyle::Prospect)));
     assert!(!chi(None));
+}
+
+#[test]
+fn test_broad_yaku_passes_on_a_chi_that_brings_no_winnable_hand_closer() {
+    // Review of #443: after the 3m chi, discarding West leaves a shape
+    // tenpai on 6m and 9m with no yaku, and the Pure Straight still lacks
+    // 4m and 9m. The hand is no closer to a hand it can win.
+    let hand = types(&[
+        Tile::M1,
+        Tile::M2,
+        Tile::M5,
+        Tile::M6,
+        Tile::M7,
+        Tile::M7,
+        Tile::M8,
+        Tile::P2,
+        Tile::P2,
+        Tile::S5,
+        Tile::S6,
+        Tile::S7,
+        Tile::Z3,
+    ]);
+    let mut config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    config.yaku_calls = Some(YakuCallStyle::Broad);
+    let mut client = CpuClient::new(config);
+    client.handle_event(&game_started_event(Wind::South, hand));
+    let action = client.handle_event(&ServerEvent::CallAvailable {
+        tile: Tile::new(Tile::M3),
+        discarder: Wind::East,
+        calls: vec![AvailableCall::Chi {
+            options: vec![[Tile::new(Tile::M1), Tile::new(Tile::M2)]],
+        }],
+    });
+    assert!(
+        !matches!(action, Some(ClientAction::Chi { .. })),
+        "{action:?}"
+    );
 }
