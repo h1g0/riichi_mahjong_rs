@@ -1402,7 +1402,7 @@ pub(crate) fn straight_route_shanten(
     let visible = state.visible_tile_counts();
     let shanten = straight_fits(state, hand, melds)
         .iter()
-        .map(|fit| (fit.missing + tiles_for_rest(&fit.rest, 1 - fit.others, &visible)) as i32 - 1)
+        .map(|fit| (fit.missing + tiles_for_rest(&fit.rest, 1 - fit.others, &fit.taken)) as i32 - 1)
         .min()?;
     if shanten > 0 {
         return Some(shanten);
@@ -1422,6 +1422,8 @@ struct StraightFit {
     rest: [u8; 34],
     /// Melds outside the pattern: none or one
     others: u32,
+    /// Copies of each kind visible or still to be drawn for the pattern
+    taken: [u8; 34],
 }
 
 fn straight_fits(state: &CpuGameState, hand: &[Tile], melds: &[Meld]) -> Vec<StraightFit> {
@@ -1464,6 +1466,7 @@ fn straight_fits(state: &CpuGameState, hand: &[Tile], melds: &[Meld]) -> Vec<Str
             continue;
         }
         let mut left = counts;
+        let mut taken = visible;
         let mut missing = 0;
         for (i, sequence) in sequences.iter().enumerate() {
             if melded[i] {
@@ -1476,6 +1479,7 @@ fn straight_fits(state: &CpuGameState, hand: &[Tile], melds: &[Meld]) -> Vec<Str
                     continue 'pattern;
                 } else {
                     missing += 1;
+                    taken[t as usize] += 1;
                 }
             }
         }
@@ -1485,6 +1489,7 @@ fn straight_fits(state: &CpuGameState, hand: &[Tile], melds: &[Meld]) -> Vec<Str
                 missing,
                 rest: left,
                 others,
+                taken,
             });
         }
     }
@@ -1492,27 +1497,28 @@ fn straight_fits(state: &CpuGameState, hand: &[Tile], melds: &[Meld]) -> Vec<Str
 }
 
 /// Tiles still needed to make `need` melds, at most one, and a pair from
-/// the tiles in `counts`. A block counts only if the tiles that complete it
-/// still have copies left beyond `visible`.
-fn tiles_for_rest(counts: &[u8; 34], need: u32, visible: &[u8; 34]) -> u32 {
-    let drawable = |tiles: &[usize]| {
+/// the tiles in `counts`. `taken` counts the copies of each kind visible or
+/// already drawn for something else: a block counts only through draws with
+/// copies left, and the pair only through the copies the meld leaves.
+fn tiles_for_rest(counts: &[u8; 34], need: u32, taken: &[u8; 34]) -> u32 {
+    let drawable = |taken: &[u8; 34], tiles: &[usize]| {
         tiles
             .iter()
-            .all(|&u| usize::from(visible[u]) + tiles.iter().filter(|&&v| v == u).count() <= 4)
+            .all(|&u| usize::from(taken[u]) + tiles.iter().filter(|&&v| v == u).count() <= 4)
     };
-    let pair = |counts: &[u8; 34]| {
+    let pair = |counts: &[u8; 34], taken: &[u8; 34]| {
         if counts.iter().any(|&c| c >= 2) {
             0
-        } else if (0..34).any(|t| counts[t] == 1 && drawable(&[t])) {
+        } else if (0..34).any(|t| counts[t] == 1 && drawable(taken, &[t])) {
             1
         } else {
             2
         }
     };
     if need == 0 {
-        return pair(counts);
+        return pair(counts, taken);
     }
-    let mut best = 3 + pair(counts);
+    let mut best = 3 + pair(counts, taken);
     for t in (0..34).filter(|&t| counts[t] > 0) {
         let rank = t % 9;
         let suited = t < 27;
@@ -1551,14 +1557,15 @@ fn tiles_for_rest(counts: &[u8; 34], need: u32, visible: &[u8; 34]) -> u32 {
                 left[u] = left[u].saturating_sub(1);
                 ok
             });
-            if held
-                && let Some(cost) = completions
-                    .iter()
-                    .filter(|draws| drawable(draws))
-                    .map(Vec::len)
-                    .min()
-            {
-                best = best.min(cost as u32 + pair(&left));
+            if !held {
+                continue;
+            }
+            for draws in completions.iter().filter(|draws| drawable(taken, draws)) {
+                let mut after = *taken;
+                for &u in draws {
+                    after[u] += 1;
+                }
+                best = best.min(draws.len() as u32 + pair(&left, &after));
             }
         }
     }
