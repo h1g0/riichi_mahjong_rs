@@ -3218,6 +3218,63 @@ fn test_broad_style_calls_for_a_straight() {
 }
 
 #[test]
+fn test_straight_route_shanten() {
+    // Review of #443: the distance counts the pattern's missing tiles and
+    // what the other tiles need, and a tenpai needs a winnable wait.
+    let state = straight_state();
+    let melds = vec![chi_meld(Tile::M1)];
+
+    // 456m and 78m in hand, 9m missing; 22p and 56s still need a step.
+    let hand = tiles(&[
+        Tile::M4,
+        Tile::M5,
+        Tile::M6,
+        Tile::M7,
+        Tile::M8,
+        Tile::P2,
+        Tile::P2,
+        Tile::P7,
+        Tile::S5,
+        Tile::S6,
+    ]);
+    assert_eq!(straight_route_shanten(&state, &hand, &melds), Some(1));
+
+    // 56778m: 4m and 9m both missing, beside 567s and 22p.
+    let hand = tiles(&[
+        Tile::M5,
+        Tile::M6,
+        Tile::M7,
+        Tile::M7,
+        Tile::M8,
+        Tile::P2,
+        Tile::P2,
+        Tile::S5,
+        Tile::S6,
+        Tile::S7,
+    ]);
+    assert_eq!(straight_route_shanten(&state, &hand, &melds), Some(1));
+
+    // The straight is complete; West waits for its pair.
+    let hand = tiles(&[
+        Tile::M4,
+        Tile::M5,
+        Tile::M6,
+        Tile::M7,
+        Tile::M8,
+        Tile::M9,
+        Tile::S5,
+        Tile::S6,
+        Tile::S7,
+        Tile::Z3,
+    ]);
+    assert_eq!(straight_route_shanten(&state, &hand, &melds), Some(0));
+    // With the other three Wests gone, it cannot win.
+    let mut dead = state.clone();
+    dead.all_discards[2] = tiles(&[Tile::Z3; 3]);
+    assert_eq!(straight_route_shanten(&dead, &hand, &melds), Some(1));
+}
+
+#[test]
 fn test_straight_route_patterns() {
     // #404: the called 123m and the hand's 456m and 78m make the Pure
     // Straight with one tile missing.
