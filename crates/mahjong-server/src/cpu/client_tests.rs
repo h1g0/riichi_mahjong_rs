@@ -2703,3 +2703,45 @@ fn test_wider_call_style_takes_a_pon_for_more_tiles() {
     assert!(!pons(balanced.clone().with_call_style(CallStyle::Closer)));
     assert!(pons(balanced.with_call_style(CallStyle::Wider)));
 }
+
+// --- Yaku at call (#404) ---
+
+#[test]
+fn test_broad_yaku_calls_chi_for_a_straight() {
+    // Review of #443: the 3m chi keeps a Pure Straight short of one 9m,
+    // but the call gate measured the hand only by the routes of #414 and
+    // passed before the broad style was asked.
+    let hand = types(&[
+        Tile::M1,
+        Tile::M2,
+        Tile::M4,
+        Tile::M5,
+        Tile::M6,
+        Tile::M7,
+        Tile::M8,
+        Tile::P2,
+        Tile::P2,
+        Tile::P7,
+        Tile::S5,
+        Tile::S6,
+        Tile::Z3,
+    ]);
+    let chi = |yaku_calls: Option<YakuCallStyle>| {
+        let mut config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+        config.yaku_calls = yaku_calls;
+        let mut client = CpuClient::new(config);
+        client.handle_event(&game_started_event(Wind::South, hand.clone()));
+        let action = client.handle_event(&ServerEvent::CallAvailable {
+            tile: Tile::new(Tile::M3),
+            discarder: Wind::East,
+            calls: vec![AvailableCall::Chi {
+                options: vec![[Tile::new(Tile::M1), Tile::new(Tile::M2)]],
+            }],
+        });
+        matches!(action, Some(ClientAction::Chi { .. }))
+    };
+
+    assert!(chi(Some(YakuCallStyle::Broad)));
+    assert!(!chi(Some(YakuCallStyle::Prospect)));
+    assert!(!chi(None));
+}
