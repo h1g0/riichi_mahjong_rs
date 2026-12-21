@@ -4,6 +4,7 @@
 //! players (`ServerEvent` / `ClientAction`). Immutable table rules are
 //! supplied when a CPU is created; CPUs never reach into live server state.
 
+pub mod aim;
 pub mod client;
 pub mod defense;
 pub mod evaluator;

@@ -2800,3 +2800,70 @@ fn test_live_tile_calls_takes_the_chi_with_more_tiles_to_draw() {
         Some(options[2])
     );
 }
+
+// --- #401: aiming for a yaku ---
+
+/// 123m 789p 12s White White 5m 4p 5s: one middle tile from a Half Outside
+/// Hand.
+fn leaning_outside_hand() -> Vec<Tile> {
+    [
+        Tile::M1,
+        Tile::M2,
+        Tile::M3,
+        Tile::P7,
+        Tile::P8,
+        Tile::P9,
+        Tile::S1,
+        Tile::S2,
+        Tile::Z5,
+        Tile::Z5,
+        Tile::M5,
+        Tile::P4,
+        Tile::S5,
+    ]
+    .map(Tile::new)
+    .to_vec()
+}
+
+fn first_discard(config: CpuConfig, drawn: u32) -> (CpuClient, Option<Tile>) {
+    let mut client = CpuClient::new(config);
+    client.handle_event(&game_started_event(Wind::South, leaning_outside_hand()));
+    let action = client.handle_event(&draw_event(drawn));
+    (client, discarded_tile(&action))
+}
+
+#[test]
+fn test_aimed_hand_keeps_the_honour_its_yaku_can_use() {
+    // #401: with the group on, a strong CPU aims for the Half Outside Hand
+    // and lets the 5m go before the West; by default it has no aim and
+    // the guest wind goes first.
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let (client, tile) =
+        first_discard(strong.clone().with_group(HeuristicGroup::YakuAim), Tile::Z3);
+    assert_eq!(
+        client.state.aim,
+        Some(aim::Aim::Yaku(aim::TargetYaku::OutsideHand))
+    );
+    assert_eq!(tile.map(|t| t.get()), Some(Tile::M5));
+
+    let (client, tile) = first_discard(strong, Tile::Z3);
+    assert_eq!(client.state.aim, None);
+    assert_eq!(tile, None, "the drawn West should go");
+}
+
+#[test]
+fn test_aim_is_strong_only_and_reset_each_hand() {
+    // #401: below strong no aim is chosen, even with the group on.
+    let normal = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+        .with_group(HeuristicGroup::YakuAim);
+    let (client, _) = first_discard(normal, Tile::Z3);
+    assert_eq!(client.state.aim, None);
+
+    // The next hand starts without one.
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .with_group(HeuristicGroup::YakuAim);
+    let (mut client, _) = first_discard(strong, Tile::Z3);
+    assert!(client.state.aim.is_some());
+    client.handle_event(&game_started_event(Wind::West, leaning_outside_hand()));
+    assert_eq!(client.state.aim, None);
+}
