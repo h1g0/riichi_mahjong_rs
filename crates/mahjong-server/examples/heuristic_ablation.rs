@@ -22,7 +22,11 @@
 //! (every call that brings tenpai closer) or `wider` (also calls that keep
 //! the distance but leave more tiles to draw). `calls=closed` plays a CPU
 //! that never calls against the full one; `--base calls=value calls=closed`
-//! plays two call styles against each other.
+//! plays two call styles against each other. `yaku=<style>` sets which yaku
+//! a call may rely on (#404): `settled` (only a yaku settled at the call),
+//! `kuitan` (that, or All Simples with a few terminals left), `prospect`
+//! (any prospect, the default) or `broad` (also Mixed Triple Sequence and
+//! Pure Straight).
 //!
 //! One tab-separated line is printed per group. `d_rank` is X's average
 //! placement minus F's, positive when the group helps; `d_score` is X's
@@ -34,13 +38,14 @@ use std::process::ExitCode;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use mahjong_server::cpu::client::{CallStyle, CpuConfig, CpuLevel, CpuPersonality};
+use mahjong_server::cpu::client::{CallStyle, CpuConfig, CpuLevel, CpuPersonality, YakuCallStyle};
 use mahjong_server::cpu::heuristics::HeuristicGroup;
 use mahjong_server::simulation::{CpuStats, SimulationConfig, SimulationStats, run_simulation};
 use mahjong_server::table::GameSettings;
 
 const USAGE: &str = "usage: heuristic_ablation <pairs> <seed> <threads> [--base <groups>] <groups>...\n\
-groups: aa, all, or HeuristicGroup names and calls=<closed|value|closer|wider> joined with +";
+groups: aa, all, or HeuristicGroup names, calls=<closed|value|closer|wider>\n\
+and yaku=<settled|kuitan|prospect|broad> joined with +";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -110,10 +115,12 @@ fn ablated_config(full: &CpuConfig, name: &str) -> Option<CpuConfig> {
     }
 }
 
-/// One change to a CPU: a group switched off, or a call style.
+/// One change to a CPU: a group switched off, a call style, or the yaku
+/// calls rely on.
 enum Change {
     Without(HeuristicGroup),
     Calls(CallStyle),
+    Yaku(YakuCallStyle),
 }
 
 /// The changes named in `spec`, joined with `+`, or `None` if any is
@@ -131,6 +138,16 @@ fn parse_changes(spec: &str) -> Option<Vec<Change>> {
                 }
                 .map(Change::Calls);
             }
+            if let Some(style) = name.strip_prefix("yaku=") {
+                return match style {
+                    "settled" => Some(YakuCallStyle::Settled),
+                    "kuitan" => Some(YakuCallStyle::SettledOrKuitan),
+                    "prospect" => Some(YakuCallStyle::Prospect),
+                    "broad" => Some(YakuCallStyle::Broad),
+                    _ => None,
+                }
+                .map(Change::Yaku);
+            }
             HeuristicGroup::ALL
                 .iter()
                 .copied()
@@ -144,6 +161,7 @@ fn apply_changes(config: CpuConfig, changes: &[Change]) -> CpuConfig {
     changes.iter().fold(config, |config, change| match *change {
         Change::Without(group) => config.without_group(group),
         Change::Calls(style) => config.with_call_style(style),
+        Change::Yaku(style) => config.with_yaku_calls(style),
     })
 }
 
