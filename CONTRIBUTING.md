@@ -155,7 +155,7 @@ that heuristic switched off. Heuristics are grouped by `HeuristicGroup` in
 `CpuConfig::without_group` switches off one group:
 
 ```sh
-cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 NoYakuCall Tegawari
+cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 NoYakuCall GoodShapeRiichi
 ```
 
 The arguments are the number of game pairs, the seed, the number of threads,

@@ -231,7 +231,7 @@ impl CpuClient {
         if self.state.can_riichi
             && let Some(tile) = self.select_riichi_tile()
         {
-            // Heuristic judgement (#168-#172); Neutral falls back to the
+            // Heuristic judgement (#168-#171); Neutral falls back to the
             // aggressiveness-based decision.
             let declare = if self.config.heuristics_enabled {
                 let ctx = heuristics::CallContext {

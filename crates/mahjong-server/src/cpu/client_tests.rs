@@ -2239,3 +2239,43 @@ fn test_push_safety_never_costs_a_shanten_step() {
     assert!(thrown.is_some(), "{action:?}");
     assert_ne!(thrown, Some(Tile::M6), "{action:?}");
 }
+
+#[test]
+fn test_no_riichi_without_outs() {
+    // #419: the yakuless 2s tenpai from the issue, drawing Green.
+    let hand = types(&[
+        Tile::M1,
+        Tile::M2,
+        Tile::M3,
+        Tile::P4,
+        Tile::P5,
+        Tile::P6,
+        Tile::S1,
+        Tile::S3,
+        Tile::S6,
+        Tile::S7,
+        Tile::S8,
+        Tile::Z4,
+        Tile::Z4,
+    ]);
+    let declares = |remaining_tiles: usize, seen_2s: usize| {
+        let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+        let mut client = CpuClient::new(config);
+        client.handle_event(&game_started_event(Wind::South, hand.clone()));
+        client.state.all_discards[2] = vec![Tile::new(Tile::S2); seen_2s];
+        let action = client.handle_event(&ServerEvent::TileDrawn {
+            tile: Tile::new(Tile::Z6),
+            remaining_tiles,
+            can_tsumo: false,
+            can_riichi: true,
+            is_furiten: false,
+        });
+        matches!(action, Some(ClientAction::Riichi { .. }))
+    };
+
+    assert!(!declares(40, 4), "every 2s seen");
+    assert!(!declares(3, 0), "3 left: no draw of our own");
+    assert!(!declares(1, 0), "1 left");
+    assert!(declares(40, 3), "one 2s left");
+    assert!(declares(4, 0), "4 left: one more draw");
+}

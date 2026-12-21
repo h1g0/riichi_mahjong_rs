@@ -100,14 +100,15 @@ heuristic_groups! {
     LatentThreat,
     /// Build an open hand toward a tenpai that carries a yaku (#414).
     OpenHandYaku,
+    /// Skip riichi when no winning tile, or no draw of our own, is left
+    /// (#419).
+    RiichiOuts,
     /// Always declare riichi on a tenpai with no yaku (#168).
     YakulessRiichi,
     /// Stay closed on a hand already worth mangan (#170).
     DamaMangan,
     /// Declare riichi on an uncontested good wait (#169).
     GoodShapeRiichi,
-    /// Wait for an early bad-shape tenpai to improve (#172).
-    Tegawari,
     /// Declare a cheap bad-shape tenpai early, stay closed later (#171).
     CheapBadShapeRiichi,
     /// Pick the riichi discard that leaves the most unseen copies of the
@@ -456,7 +457,7 @@ const LAST_DISCARD_TENPAI_WORTH: f64 = 500.0;
 /// the rest. Riichi hands have no choice to make.
 fn last_discard_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
     let state = ctx.state;
-    if state.is_riichi || state.remaining_tiles >= state.player_count() {
+    if state.is_riichi || state.has_draw_after_this() {
         return 0.0;
     }
 
@@ -1337,7 +1338,7 @@ pub fn judge_push(ctx: &CallContext, threat_count: usize) -> PushJudgement {
 }
 
 // ============================================================================
-// Riichi vs damaten heuristics (#168-#172).
+// Riichi vs damaten heuristics (#168-#171, #419).
 // ============================================================================
 
 /// Heuristic verdict on declaring riichi.
@@ -1356,16 +1357,20 @@ pub enum RiichiJudgement {
 /// `riichi_discard` is the declaration discard (`None` = tsumogiri).
 ///
 /// Applies:
+/// - #419 (weak+): with no winning tile left, or no draw of our own after
+///   the declaration, stay damaten;
 /// - #168 (weak+): a yakuless closed tenpai declares — without riichi it
 ///   cannot win at all;
 /// - #170 (normal+): when every wait is mangan-class even damaten,
 ///   stay damaten;
 /// - #169 (weak+): an uncontested good-shape tenpai (6+ waits left)
 ///   declares;
-/// - #172 (strong): an early bad-shape tenpai with many good-shape
-///   upgrades waits a turn;
 /// - #171 (normal+): a cheap bad-shape riichi goes in early uncontested
 ///   turns but not mid-to-late game.
+///
+/// An early bad-shape tenpai with many good-shape upgrades used to wait a
+/// turn (#172). Counted correctly, such hands are rare, and no threshold
+/// measured gained any placement, so the rule was removed (#420).
 pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJudgement {
     if !ctx.config.heuristics_enabled {
         return RiichiJudgement::Neutral;
@@ -1400,6 +1405,13 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
         .map(|&w| estimate_ron_han(ctx.state, &remaining, &melds, w))
         .collect();
 
+    // #419: riichi would only pay the deposit and lock the hand.
+    if ctx.config.uses(HeuristicGroup::RiichiOuts)
+        && (wait_count == 0 || !ctx.state.has_draw_after_this())
+    {
+        return RiichiJudgement::Damaten;
+    }
+
     // #168: no wait carries a yaku, so riichi is the only path to a win.
     if ctx.config.uses(HeuristicGroup::YakulessRiichi) && values.iter().all(Option::is_none) {
         return RiichiJudgement::Declare;
@@ -1432,14 +1444,6 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
     // Bad shapes (4 or fewer waits left).
     if wait_count <= 4 {
         let turn = ctx.state.turn();
-
-        if ctx.config.level >= CpuLevel::Strong
-            && ctx.config.uses(HeuristicGroup::Tegawari)
-            && turn <= 6
-            && good_shape_upgrade_draws(&remaining, &visible) >= 12
-        {
-            return RiichiJudgement::Damaten;
-        }
 
         if ctx.config.level >= CpuLevel::Normal
             && ctx.config.uses(HeuristicGroup::CheapBadShapeRiichi)
@@ -1526,46 +1530,6 @@ pub(crate) fn estimate_ron_han(
     ) + pei_dora_count(state);
 
     Some(result.han + dora)
-}
-
-/// Rough count of draws that upgrade the hand into a good shape (#172).
-///
-/// Counts remaining tiles adjacent to our suit tiles that would form a
-/// new two-sided shape. Neighbours of completed groups also count, so it
-/// overestimates a little - good enough for spotting "flexible" hands.
-fn good_shape_upgrade_draws(remaining: &[Tile], visible: &[u8; 34]) -> u32 {
-    let mut counts = [0u8; 34];
-    for t in remaining {
-        counts[t.get() as usize] += 1;
-    }
-
-    let mut counted = [false; 34];
-    let mut total = 0u32;
-    for tile_type in 0..27usize {
-        if counts[tile_type] == 0 {
-            continue;
-        }
-        let pos = (tile_type % 9) as i32;
-        let suit_start = tile_type - tile_type % 9;
-        for offset in [-1i32, 1] {
-            let q = pos + offset;
-            if !(0..9).contains(&q) {
-                continue;
-            }
-            let neighbor = suit_start + q as usize;
-            if counts[neighbor] > 0 || counted[neighbor] {
-                continue;
-            }
-            // Only count it when the new shape is two-sided.
-            let pair_low = pos.min(q);
-            if !(1..=6).contains(&pair_low) {
-                continue;
-            }
-            counted[neighbor] = true;
-            total += 4u32.saturating_sub(visible[neighbor] as u32);
-        }
-    }
-    total
 }
 
 /// #165 (normal+): whether the call is cheap and distant.

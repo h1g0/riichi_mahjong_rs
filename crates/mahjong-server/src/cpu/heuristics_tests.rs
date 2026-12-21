@@ -1628,13 +1628,14 @@ fn test_judge_riichi_far_behind_declares_over_damaten() {
     assert_eq!(judge_riichi(&ctx, None), RiichiJudgement::Declare);
 }
 
-// --- Riichi vs damaten (#168-#172) ---
+// --- Riichi vs damaten (#168-#171) ---
 
 /// Builds a judgement state: a tenpai 13 tiles plus a floater to tsumogiri.
 fn riichi_state(hand: &[u32], drawn: u32) -> CpuGameState {
     let mut state = CpuGameState::new();
     state.my_hand = tiles(hand);
     state.my_drawn = Some(Tile::new(drawn));
+    state.remaining_tiles = 40; // mid-hand: draws left after riichi (#419)
     state
 }
 
@@ -1761,24 +1762,22 @@ fn test_judge_riichi_cheap_kanchan_depends_on_turn() {
 }
 
 #[test]
-fn test_judge_riichi_strong_defers_with_many_upgrades() {
-    // #172: Strong waits a turn on an early bad shape with many upgrades.
+fn test_judge_riichi_declares_early_bad_shape() {
+    // #171: an early uncontested bad shape declares. Strong no longer
+    // waits for upgrades (#172, removed in #420).
     let state = riichi_state(&CHEAP_KANCHAN_TENPAI, Tile::Z4);
-
-    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
-    let ctx = CallContext {
-        state: &state,
-        config: &config,
-    };
-    assert_eq!(judge_riichi(&ctx, None), RiichiJudgement::Damaten);
-
-    // Normal skips #172 and declares early uncontested (#171).
-    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
-    let ctx = CallContext {
-        state: &state,
-        config: &config,
-    };
-    assert_eq!(judge_riichi(&ctx, None), RiichiJudgement::Declare);
+    for level in [CpuLevel::Normal, CpuLevel::Strong] {
+        let config = CpuConfig::new(level, CpuPersonality::Balanced);
+        let ctx = CallContext {
+            state: &state,
+            config: &config,
+        };
+        assert_eq!(
+            judge_riichi(&ctx, None),
+            RiichiJudgement::Declare,
+            "{level:?}"
+        );
+    }
 }
 
 #[test]
@@ -2648,4 +2647,66 @@ fn test_yakuman_guard_keeps_the_third_live_dragon() {
     state.all_discards[3] = tiles(&[Tile::Z7]);
     let ctx = attack_ctx(&state, &config);
     assert_eq!(yakuman_guard_penalty(&ctx, &red), 0.0);
+}
+
+// --- Riichi judgement (#419) ---
+
+/// The hand from #419: yakuless tenpai on 2s (13 tiles), drawing Green.
+const KANCHAN_2S_TENPAI: [u32; 13] = [
+    Tile::M1,
+    Tile::M2,
+    Tile::M3,
+    Tile::P4,
+    Tile::P5,
+    Tile::P6,
+    Tile::S1,
+    Tile::S3,
+    Tile::S6,
+    Tile::S7,
+    Tile::S8,
+    Tile::Z4,
+    Tile::Z4,
+];
+
+#[test]
+fn test_judge_riichi_skips_without_outs() {
+    // #419: no winning tile left, or no draw of our own after riichi.
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let judge = |state: &CpuGameState| {
+        judge_riichi(
+            &CallContext {
+                state,
+                config: &config,
+            },
+            None,
+        )
+    };
+
+    // Every 2s is in the discards; with one left, riichi is the only way
+    // to win the yakuless hand (#168).
+    let mut state = riichi_state(&KANCHAN_2S_TENPAI, Tile::Z6);
+    state.all_discards[1] = tiles(&[Tile::S2, Tile::S2, Tile::S2, Tile::S2]);
+    assert_eq!(judge(&state), RiichiJudgement::Damaten);
+    state.all_discards[1].pop();
+    assert_eq!(judge(&state), RiichiJudgement::Declare);
+
+    // Three or one tiles left after the draw: no draw of our own; four
+    // leave one.
+    for (remaining, expected) in [
+        (3, RiichiJudgement::Damaten),
+        (1, RiichiJudgement::Damaten),
+        (4, RiichiJudgement::Declare),
+    ] {
+        let mut state = riichi_state(&KANCHAN_2S_TENPAI, Tile::Z6);
+        state.remaining_tiles = remaining;
+        assert_eq!(judge(&state), expected, "{remaining} left");
+    }
+
+    // Three players: two tiles leave no draw, three leave one.
+    let mut state = riichi_state(&KANCHAN_2S_TENPAI, Tile::Z6);
+    state.three_player = true;
+    state.remaining_tiles = 2;
+    assert_eq!(judge(&state), RiichiJudgement::Damaten);
+    state.remaining_tiles = 3;
+    assert_eq!(judge(&state), RiichiJudgement::Declare);
 }
