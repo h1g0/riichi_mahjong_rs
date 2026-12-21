@@ -2200,11 +2200,18 @@ const PUSH_ONE_SHANTEN: [u32; 13] = [
     Tile::S9,
 ];
 
+/// A Strong CPU that pushes the cheap [`PUSH_ONE_SHANTEN`]: #411 would
+/// fold it, and these tests are about how a push discards.
+fn pushing_one_shanten() -> CpuConfig {
+    CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .without_group(HeuristicGroup::OneShantenFold)
+}
+
 #[test]
 fn test_push_prefers_an_equally_useful_genbutsu() {
     // #427: the hand and river from the issue. 5p is genbutsu and at
     // least as wide as the 3s the CPU used to push.
-    let mut client = CpuClient::new(CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced));
+    let mut client = CpuClient::new(pushing_one_shanten());
     client.handle_event(&game_started_event(Wind::South, types(&PUSH_ONE_SHANTEN)));
     client.state.player_riichi[2] = true;
     client.state.all_discards[2] = types(&[
@@ -2227,7 +2234,7 @@ fn test_push_prefers_an_equally_useful_genbutsu() {
 fn test_push_safety_never_costs_a_shanten_step() {
     // #427: the only genbutsu is 6m, whose discard falls back to two
     // steps from tenpai; the pushing CPU keeps the hand instead.
-    let mut client = CpuClient::new(CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced));
+    let mut client = CpuClient::new(pushing_one_shanten());
     client.handle_event(&game_started_event(Wind::South, types(&PUSH_ONE_SHANTEN)));
     client.state.player_riichi[2] = true;
     client.state.all_discards[2] = types(&[Tile::Z1, Tile::Z2, Tile::M6]);
@@ -2535,4 +2542,35 @@ fn test_applies_records_only_groups_that_are_on() {
         group_bit(HeuristicGroup::Mawashi) | group_bit(HeuristicGroup::EndgameFold)
     );
     assert_eq!(take_applied_groups(), 0);
+}
+
+#[test]
+fn test_cheap_one_shanten_does_not_throw_a_live_tile_into_riichi() {
+    // #411: the issue's hand, West, one step from tenpai with two closed
+    // waits and no value, against a South riichi. Every level threw the
+    // drawn 5p (safety 0.15) though 9m and 1s are genbutsu.
+    let hand = types(&[
+        Tile::M3,
+        Tile::M7,
+        Tile::M8,
+        Tile::M9,
+        Tile::P1,
+        Tile::P2,
+        Tile::P3,
+        Tile::P8,
+        Tile::P8,
+        Tile::S1,
+        Tile::S3,
+        Tile::S7,
+        Tile::S9,
+    ]);
+    for level in [CpuLevel::Normal, CpuLevel::Strong] {
+        let mut client = CpuClient::new(CpuConfig::new(level, CpuPersonality::Balanced));
+        client.handle_event(&game_started_event(Wind::West, hand.clone()));
+        client.state.player_riichi[1] = true;
+        client.state.all_discards[1] = types(&[Tile::Z4, Tile::M9, Tile::S1, Tile::P9]);
+        let action = draw_mid_hand(&mut client, Tile::P5);
+        assert!(!client.should_attack(), "{level:?}");
+        assert_ne!(thrown_tile(&action, Tile::P5), Some(Tile::P5), "{level:?}");
+    }
 }

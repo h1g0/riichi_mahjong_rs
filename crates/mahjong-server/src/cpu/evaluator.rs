@@ -93,7 +93,7 @@ pub fn evaluate_discards(state: &CpuGameState, config: &CpuConfig) -> Vec<Discar
 /// Counts the remaining tiles that would advance the 13-tile hand.
 ///
 /// `current_shanten` is passed in because the caller already computed it.
-fn count_acceptance(
+pub(crate) fn count_acceptance(
     hand_tiles: &[Tile],
     melds: &[Meld],
     visible_counts: &[u8; 34],
