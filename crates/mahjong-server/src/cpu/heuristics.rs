@@ -1191,7 +1191,9 @@ pub fn judge_pon(ctx: &CallContext, called_tile: Tile) -> CallJudgement {
             return CallJudgement::Forbid;
         }
 
+        // The search is costly, so it runs only with the group on.
         if ctx.config.level >= CpuLevel::Normal
+            && ctx.config.uses(HeuristicGroup::LiveTileCalls)
             && is_dead_call(ctx, &hand_after, &melds_after)
             && ctx.config.applies(HeuristicGroup::LiveTileCalls)
         {
@@ -1408,7 +1410,47 @@ fn is_dead_call(ctx: &CallContext, hand_after: &[Tile], melds_after: &[Meld]) ->
         )
     };
     (prospect(None) && !prospect(Some(&visible)))
-        || best_acceptance(state, hand_after, melds_after) == 0
+        || acceptance_after_call(state, hand_after, melds_after) == 0
+}
+
+/// #402: tiles left that advance the hand after a call, after its best
+/// discard. A discard that leaves tenpai counts only the waits with a copy
+/// left that carry a yaku, since the open hand can win on no other.
+pub(crate) fn acceptance_after_call(
+    state: &CpuGameState,
+    hand_after: &[Tile],
+    melds_after: &[Meld],
+) -> u32 {
+    let visible = state.visible_tile_counts();
+    let shanten_of = |tiles: &[Tile]| {
+        calc_shanten_number(&Hand::new_with_melds(
+            tiles.to_vec(),
+            melds_after.to_vec(),
+            None,
+        ))
+    };
+    let shanten = shanten_of(hand_after);
+    (0..hand_after.len())
+        .filter_map(|i| {
+            let mut rest = hand_after.to_vec();
+            rest.remove(i);
+            let after = shanten_of(&rest);
+            if after > shanten {
+                return None;
+            }
+            if !after.is_ready() {
+                return Some(count_acceptance(&rest, melds_after, &visible, after));
+            }
+            Some(
+                waiting_tiles(&rest, melds_after)
+                    .into_iter()
+                    .filter(|&wait| estimate_ron_han(state, &rest, melds_after, wait).is_some())
+                    .map(|wait| 4u32.saturating_sub(u32::from(visible[wait as usize])))
+                    .sum(),
+            )
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// #402 (normal+): whether a closed hand had better draw the tile a chi
@@ -1488,7 +1530,9 @@ pub fn judge_chi(ctx: &CallContext, called_tile: Tile, hand_tiles: [Tile; 2]) ->
             return CallJudgement::Forbid;
         }
 
+        // The search is costly, so it runs only with the group on.
         if ctx.config.level >= CpuLevel::Normal
+            && ctx.config.uses(HeuristicGroup::LiveTileCalls)
             && is_dead_call(ctx, &hand_after, &melds_after)
             && ctx.config.applies(HeuristicGroup::LiveTileCalls)
         {

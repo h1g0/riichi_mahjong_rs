@@ -3504,3 +3504,43 @@ fn test_judge_pon_refuses_a_call_with_no_live_tile_after_it() {
     assert_eq!(judge(&state, &default), CallJudgement::Neutral);
     assert_eq!(judge(&state, &live_tiles), CallJudgement::Forbid);
 }
+
+#[test]
+fn test_judge_chi_counts_only_live_waits_with_a_yaku_after_it() {
+    // Review of #445: the 6s chi onto 5-7s is tenpai on 1s and 4s once
+    // East goes, but only 4s gives All Simples. With every 4s gone the
+    // live 1s cannot win, so nothing is left to win with.
+    let mut state = CpuGameState::new();
+    state.my_seat_wind = Wind::South;
+    state.my_hand = tiles(&[
+        Tile::M2,
+        Tile::M3,
+        Tile::M4,
+        Tile::P4,
+        Tile::P5,
+        Tile::P6,
+        Tile::P8,
+        Tile::P8,
+        Tile::S2,
+        Tile::S3,
+        Tile::S5,
+        Tile::S7,
+        Tile::Z1,
+    ]);
+    let live_tiles = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+        .with_group(HeuristicGroup::LiveTileCalls);
+    let judge = |state: &CpuGameState| {
+        judge_chi(
+            &CallContext {
+                state,
+                config: &live_tiles,
+            },
+            Tile::new(Tile::S6),
+            [Tile::new(Tile::S5), Tile::new(Tile::S7)],
+        )
+    };
+
+    assert_eq!(judge(&state), CallJudgement::Neutral);
+    state.all_discards[2] = tiles(&[Tile::S4; 4]);
+    assert_eq!(judge(&state), CallJudgement::Forbid);
+}

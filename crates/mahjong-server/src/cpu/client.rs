@@ -917,7 +917,7 @@ impl CpuClient {
             return taken.into_iter().rev().max_by_key(|&opt| {
                 heuristics::hand_after_chi(&self.state, called_tile, opt)
                     .map_or(0, |(hand, melds)| {
-                        heuristics::best_acceptance(&self.state, &hand, &melds)
+                        heuristics::acceptance_after_call(&self.state, &hand, &melds)
                     })
             });
         }
