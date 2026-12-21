@@ -78,6 +78,19 @@ fn test_plain_cost_matches_core_shanten() {
     }
 }
 
+#[test]
+fn test_live_cost_matches_core_shanten_with_nothing_visible() {
+    // Review of #449: with every copy left, counting only what can still
+    // be made changes nothing.
+    for size in [13, 14] {
+        for hand in random_hands(size, 2000, 200 + size as u64) {
+            let core = calc_shanten_number_by_form(&Hand::new(hand.clone(), None), Form::Normal);
+            let cost = tiles_to_win(&counts_of(&hand), 4, Shape::Live, &[0; 34]);
+            assert_eq!(cost as i32 - 1, core.as_i32(), "{hand:?}");
+        }
+    }
+}
+
 /// 123m 45m 7m 99m White White 4p 8s 1s: three steps from tenpai, as
 /// close as a Half Flush in characters.
 const LEANING_FLUSH: [TileType; 13] = [
@@ -309,6 +322,85 @@ fn test_outside_hand_needs_a_sequence_it_can_still_make() {
     for target in [TargetYaku::OutsideHand, TargetYaku::PureOutsideHand] {
         assert_eq!(target_cost(target, &hand, &melds, &visible), None);
     }
+}
+
+#[test]
+fn test_outside_hand_needs_a_head_it_can_still_make() {
+    // Review of #449: with 1m, 9m and 1p called and 19p 19s in hand, the
+    // last meld can only be 123p, and every terminal is gone, so no
+    // terminal pair can be made.
+    let melds = [pon(Tile::M1), pon(Tile::M9), pon(Tile::P1)];
+    let hand = tiles(&[Tile::P1, Tile::P9, Tile::S1, Tile::S9]);
+    let mut visible = [0u8; 34];
+    for t in [
+        Tile::M1,
+        Tile::M9,
+        Tile::P1,
+        Tile::P9,
+        Tile::S1,
+        Tile::S9,
+        Tile::M2,
+        Tile::M8,
+        Tile::P8,
+        Tile::S2,
+        Tile::S8,
+    ] {
+        visible[t as usize] = 4;
+    }
+    assert_eq!(
+        target_cost(TargetYaku::PureOutsideHand, &hand, &melds, &visible),
+        None
+    );
+    // An honour pair can still be drawn: 2p and 3p for 123p, and two
+    // copies of an honour.
+    assert_eq!(
+        target_cost(TargetYaku::OutsideHand, &hand, &melds, &visible),
+        Some(4)
+    );
+}
+
+#[test]
+fn test_outside_loose_tile_needs_a_meld_it_can_still_make() {
+    // Review of #449: with 123p, 1m and 9m called and 99s as the head, 3s
+    // and 7s each start an outside sequence. Once every 2s and 8s is gone,
+    // neither can, and the last meld takes three new tiles.
+    let melds = [chi(Tile::P1), pon(Tile::M1), pon(Tile::M9)];
+    let hand = [Tile::S3, Tile::S7, Tile::S9, Tile::S9];
+    assert_eq!(cost(TargetYaku::PureOutsideHand, &hand, &melds), Some(2));
+    let mut visible = [0u8; 34];
+    visible[Tile::S2 as usize] = 4;
+    visible[Tile::S8 as usize] = 4;
+    assert_eq!(
+        target_cost(TargetYaku::PureOutsideHand, &tiles(&hand), &melds, &visible),
+        Some(3)
+    );
+}
+
+#[test]
+fn test_straight_target_reserves_its_missing_tiles() {
+    // Review of #449, as in #443: the Pure Straight lacks 9m, and the
+    // second 78m needs it too, with every 6m gone. Only one 9m is left,
+    // so the last meld has to come from 22p.
+    let melds = [chi(Tile::M1)];
+    let hand = tiles(&[
+        Tile::M4,
+        Tile::M5,
+        Tile::M6,
+        Tile::M7,
+        Tile::M7,
+        Tile::M8,
+        Tile::M8,
+        Tile::P2,
+        Tile::P2,
+        Tile::P7,
+    ]);
+    let mut visible = [0u8; 34];
+    visible[Tile::M6 as usize] = 4;
+    visible[Tile::M9 as usize] = 2;
+    let target = TargetYaku::PureStraight(0);
+    assert_eq!(target_cost(target, &hand, &melds, &visible), Some(2));
+    visible[Tile::M9 as usize] = 3;
+    assert_eq!(target_cost(target, &hand, &melds, &visible), Some(3));
 }
 
 #[test]

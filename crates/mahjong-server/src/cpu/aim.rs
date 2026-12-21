@@ -343,7 +343,9 @@ pub(crate) fn target_cost(
 /// Cost of a yaku made of three fixed sequences: the sequences' missing
 /// tiles plus what the rest needs for the last meld and the pair. Every
 /// called sequence must belong to the pattern, with at most one other
-/// meld; a missing tile with all four copies visible rules it out.
+/// meld; a missing tile with all four copies visible rules it out. The
+/// missing tiles are set aside before the rest is scored, which counts
+/// only blocks that can still be completed.
 fn pattern_cost(
     pattern: [[usize; 3]; 3],
     counts: &[u8; 34],
@@ -366,6 +368,7 @@ fn pattern_cost(
         return None;
     }
     let mut rest = *counts;
+    let mut taken = *visible;
     let mut missing = 0;
     for (i, sequence) in pattern.iter().enumerate() {
         if called[i] {
@@ -378,10 +381,12 @@ fn pattern_cost(
                 return None;
             } else {
                 missing += 1;
+                taken[t] += 1;
             }
         }
     }
-    Some(missing + tiles_to_win(&rest, 1 - others, Shape::Any, visible))
+    let cost = tiles_to_win(&rest, 1 - others, Shape::Live, &taken);
+    (cost != u32::MAX).then_some(missing + cost)
 }
 
 /// A block of a hand decomposition. Tiles are tile types as indices.
@@ -411,9 +416,12 @@ fn meld_block(meld: &Meld) -> Block {
 enum Shape {
     /// Every block: the plain standard form.
     Any,
+    /// Every block that can still be completed: the rest of a fixed
+    /// pattern.
+    Live,
     /// One suit, with or without honours.
     Flush { suit: usize, honours: bool },
-    /// Triplets and pairs; a pair with no copy left can only be the head.
+    /// Triplets and the pair.
     Triplets,
     /// A terminal, or an honour where allowed, in every block, and a
     /// sequence among them; `needs_sequence` while no called meld is one.
@@ -421,19 +429,30 @@ enum Shape {
 }
 
 impl Shape {
+    /// Whether the shape allows the block. Every shape but [`Shape::Any`]
+    /// also needs a pair part or a partial meld to have a tile that
+    /// completes it with a copy left.
     fn allows(self, block: Block, visible: &[u8; 34]) -> bool {
-        match self {
-            Shape::Any => true,
-            Shape::Flush { .. } => match block {
-                Block::Triplet(t) | Block::Head(t) | Block::PairPart(t) => self.keeps(t),
-                Block::Sequence(t) => self.keeps(t) && self.keeps(t + 2),
-                Block::Partial(a, b) => self.keeps(a) && self.keeps(b),
-            },
-            Shape::Triplets => match block {
-                Block::Triplet(_) | Block::Head(_) => true,
-                Block::PairPart(t) => visible[t] < 4,
-                Block::Sequence(_) | Block::Partial(..) => false,
-            },
+        let fits = match self {
+            Shape::Any | Shape::Live => true,
+            Shape::Flush { suit, honours } => {
+                let keeps = |t: usize| {
+                    if t >= Tile::Z1 as usize {
+                        honours
+                    } else {
+                        t / 9 == suit
+                    }
+                };
+                match block {
+                    Block::Triplet(t) | Block::Head(t) | Block::PairPart(t) => keeps(t),
+                    Block::Sequence(t) => keeps(t) && keeps(t + 2),
+                    Block::Partial(a, b) => keeps(a) && keeps(b),
+                }
+            }
+            Shape::Triplets => matches!(
+                block,
+                Block::Triplet(_) | Block::Head(_) | Block::PairPart(_)
+            ),
             Shape::Outside { honours, .. } => match block {
                 Block::Triplet(t) | Block::Head(t) | Block::PairPart(t) => {
                     if t >= Tile::Z1 as usize {
@@ -457,29 +476,20 @@ impl Shape {
                     visible[a - low + lacking] < 4
                 }
             },
-        }
+        };
+        fits && (matches!(self, Shape::Any) || completes(block, visible))
     }
+}
 
-    /// Whether a loose tile can start a block of this shape.
-    fn keeps(self, t: usize) -> bool {
-        let honour = t >= Tile::Z1 as usize;
-        match self {
-            Shape::Any | Shape::Triplets => true,
-            Shape::Flush { suit, honours } => {
-                if honour {
-                    honours
-                } else {
-                    t / 9 == suit
-                }
-            }
-            Shape::Outside { honours, .. } => {
-                if honour {
-                    honours
-                } else {
-                    t % 9 <= 2 || t % 9 >= 6
-                }
-            }
-        }
+/// Whether a block can still be completed: a pair part with a copy of its
+/// kind left, a partial meld with a copy left of a tile that completes it.
+fn completes(block: Block, visible: &[u8; 34]) -> bool {
+    let live = |t: usize| visible[t] < 4;
+    match block {
+        Block::PairPart(t) => live(t),
+        Block::Partial(a, b) if b == a + 2 => live(a + 1),
+        Block::Partial(a, _) => (a % 9 >= 1 && live(a - 1)) || (a % 9 <= 6 && live(a + 2)),
+        Block::Triplet(_) | Block::Sequence(_) | Block::Head(_) => true,
     }
 }
 
@@ -487,11 +497,11 @@ impl Shape {
 /// using only blocks `shape` allows; `u32::MAX` when it cannot be done.
 ///
 /// Each meld still to make costs one tile from a partial meld, two from a
-/// loose tile the shape keeps, and three from nothing; the pair costs one
-/// from a loose tile and two from nothing. With every block allowed, this
-/// less one is the plain standard-form shanten. An outside hand that still
-/// lacks a sequence makes one of its melds 123 or 789, which costs the
-/// tiles it lacks beyond the loose tiles that go into it.
+/// loose tile, and three from nothing; the pair costs one from a loose tile
+/// and two from nothing. With every block allowed, this less one is the
+/// plain standard-form shanten. The other shapes count only what can still
+/// be made: see [`Search::rest_cost`]. An outside hand that still lacks a
+/// sequence makes one of its melds 123 or 789 first.
 fn tiles_to_win(counts: &[u8; 34], need: u32, shape: Shape, visible: &[u8; 34]) -> u32 {
     let mut search = Search {
         shape,
@@ -500,21 +510,27 @@ fn tiles_to_win(counts: &[u8; 34], need: u32, shape: Shape, visible: &[u8; 34]) 
         best: u32::MAX,
     };
     let mut counts = *counts;
-    search.run(&mut counts, 0, Progress::default());
+    let start = Progress {
+        melds: 0,
+        partials: 0,
+        head: false,
+        loose: [0; 34],
+        sequence: false,
+    };
+    search.run(&mut counts, 0, start);
     search.best
 }
 
 /// The lowest tiles of the outside sequences: 123 and 789 in each suit.
 const OUTSIDE_SEQUENCE_STARTS: [usize; 6] = [0, 6, 9, 15, 18, 24];
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 struct Progress {
     melds: u32,
     partials: u32,
     head: bool,
-    loose: u32,
-    /// The kinds left loose that the shape keeps, one bit each
-    loose_kinds: u64,
+    /// Tiles left loose, by kind
+    loose: [u8; 34],
     /// Whether a sequence, or two tiles of one, is among the blocks
     sequence: bool,
 }
@@ -529,36 +545,102 @@ struct Search<'a> {
 impl Search<'_> {
     fn cost(&self, p: Progress) -> u32 {
         let empty = self.need - p.melds - p.partials;
-        let head_missing = u32::from(!p.head);
+        if let Shape::Any = self.shape {
+            let head_missing = u32::from(!p.head);
+            let loose: u32 = p.loose.iter().map(|&c| u32::from(c)).sum();
+            return p.partials + 3 * empty + 2 * head_missing - loose.min(empty + head_missing);
+        }
         let needs_sequence = matches!(
             self.shape,
             Shape::Outside {
                 needs_sequence: true,
                 ..
             }
-        );
-        if !needs_sequence || p.sequence {
-            return p.partials + 3 * empty + 2 * head_missing - p.loose.min(empty + head_missing);
+        ) && !p.sequence;
+        if !needs_sequence {
+            return self
+                .rest_cost(&p.loose, self.visible, empty, p.head)
+                .map_or(u32::MAX, |rest| p.partials + rest);
         }
         // Without a sequence among the blocks, a meld still to make has to
-        // be one: 123 or 789 of a suit, each of its tiles loose here or with
-        // a copy left. It costs the tiles it lacks, and the other loose
-        // tiles go to the rest. With no meld left to make, other
-        // decompositions free tiles for it.
+        // be one: 123 or 789 of a suit. It takes the loose tiles that go
+        // into it and draws the others, which need copies left, before the
+        // rest is scored. With no meld left to make, other decompositions
+        // free tiles for it.
         if empty == 0 {
             return u32::MAX;
         }
-        let is_loose = |u: usize| p.loose_kinds & (1 << u) != 0;
-        let Some(fit) = OUTSIDE_SEQUENCE_STARTS
+        OUTSIDE_SEQUENCE_STARTS
             .iter()
-            .filter(|&&low| (low..low + 3).all(|u| is_loose(u) || self.visible[u] < 4))
-            .map(|&low| (low..low + 3).filter(|&u| is_loose(u)).count() as u32)
-            .max()
-        else {
-            return u32::MAX;
+            .filter_map(|&low| {
+                let mut loose = p.loose;
+                let mut taken = *self.visible;
+                let mut draws = 0;
+                for t in low..low + 3 {
+                    if loose[t] > 0 {
+                        loose[t] -= 1;
+                    } else if taken[t] < 4 {
+                        taken[t] += 1;
+                        draws += 1;
+                    } else {
+                        return None;
+                    }
+                }
+                self.rest_cost(&loose, &taken, empty - 1, p.head)
+                    .map(|rest| p.partials + draws + rest)
+            })
+            .min()
+            .unwrap_or(u32::MAX)
+    }
+
+    /// Tiles for `melds` melds still to make and the head, unless `head`
+    /// is in place, from the `loose` tiles, drawing only copies not
+    /// `taken`. A loose tile takes one tile off a meld when it can still
+    /// become one the shape allows, or off the head when a copy of it is
+    /// left; without one, the head takes two copies of a kind the shape
+    /// allows. `None` when no head can be made. Draws for different melds
+    /// are not set aside against each other.
+    fn rest_cost(&self, loose: &[u8; 34], taken: &[u8; 34], melds: u32, head: bool) -> Option<u32> {
+        let credit = |loose: &[u8; 34], taken: &[u8; 34]| {
+            (0..34)
+                .filter(|&t| loose[t] > 0 && self.can_meld(t, taken))
+                .map(|t| u32::from(loose[t]))
+                .sum::<u32>()
+                .min(melds)
         };
-        p.partials + (3 - fit) + 3 * (empty - 1) + 2 * head_missing
-            - (p.loose - fit).min(empty - 1 + head_missing)
+        if head {
+            return Some(3 * melds - credit(loose, taken));
+        }
+        let head_allowed = |t: usize| self.shape.allows(Block::Head(t), taken);
+        let mut best = (0..34)
+            .any(|t| head_allowed(t) && taken[t] <= 2)
+            .then(|| 3 * melds + 2 - credit(loose, taken));
+        for t in (0..34).filter(|&t| loose[t] > 0 && head_allowed(t) && taken[t] < 4) {
+            let mut rest = *loose;
+            rest[t] -= 1;
+            let mut after = *taken;
+            after[t] += 1;
+            let cost = 3 * melds + 1 - credit(&rest, &after);
+            best = Some(best.map_or(cost, |b| b.min(cost)));
+        }
+        best
+    }
+
+    /// Whether a loose `t` can still become a meld the shape allows,
+    /// drawing only copies not `taken`.
+    fn can_meld(&self, t: usize, taken: &[u8; 34]) -> bool {
+        if self.shape.allows(Block::Triplet(t), taken) && taken[t] <= 2 {
+            return true;
+        }
+        if t >= Tile::Z1 as usize {
+            return false;
+        }
+        let rank = t % 9;
+        (rank.saturating_sub(2)..=rank.min(6)).any(|low_rank| {
+            let low = t - rank + low_rank;
+            self.shape.allows(Block::Sequence(low), taken)
+                && (low..low + 3).all(|u| u == t || taken[u] < 4)
+        })
     }
 
     fn run(&mut self, counts: &mut [u8; 34], from: usize, p: Progress) {
@@ -623,12 +705,8 @@ impl Search<'_> {
         }
         // Or leave one copy loose.
         counts[t] -= 1;
-        let kept = self.shape.keeps(t);
-        let loose = Progress {
-            loose: p.loose + u32::from(kept),
-            loose_kinds: p.loose_kinds | (u64::from(kept) << t),
-            ..p
-        };
+        let mut loose = p;
+        loose.loose[t] += 1;
         self.run(counts, t, loose);
         counts[t] += 1;
     }
