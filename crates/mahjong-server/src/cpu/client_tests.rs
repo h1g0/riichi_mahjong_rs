@@ -2705,3 +2705,98 @@ fn test_keeps_the_last_safe_tile_while_building() {
         );
     }
 }
+
+// --- Live tiles in calls (#402, off by default) ---
+
+#[test]
+fn test_live_tile_calls_is_off_by_default() {
+    for level in [CpuLevel::Normal, CpuLevel::Strong] {
+        let config = CpuConfig::new(level, CpuPersonality::Balanced);
+        assert!(!config.uses(HeuristicGroup::LiveTileCalls), "{level:?}");
+        assert!(
+            config
+                .with_group(HeuristicGroup::LiveTileCalls)
+                .uses(HeuristicGroup::LiveTileCalls),
+            "{level:?}"
+        );
+    }
+}
+
+#[test]
+fn test_live_tile_calls_closed_hand_draws_a_live_shape_itself() {
+    // #402: 6p onto the closed 4-5p, with eight 3p and 6p left: the hand
+    // draws them itself. Once only four are left, it calls.
+    let live_tiles = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+        .with_group(HeuristicGroup::LiveTileCalls);
+    let chi = |config: CpuConfig, discards: &[u32]| {
+        let mut client = offered(config, &WHITE_PAIR_TWO_STEPS, Tile::P6);
+        client.state.all_discards[2] = types(discards);
+        client.select_chi_option(&[[Tile::new(Tile::P4), Tile::new(Tile::P5)]])
+    };
+    let default = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    assert!(chi(default, &[]).is_some());
+    assert_eq!(chi(live_tiles.clone(), &[]), None);
+    assert!(chi(live_tiles, &[Tile::P3, Tile::P3, Tile::P3, Tile::P6]).is_some());
+}
+
+#[test]
+fn test_live_tile_calls_no_call_on_a_dead_value_honour_pair() {
+    // #402: the 6p chi relies on the White pair, and the other two Whites
+    // are gone. Few 3p and 6p are left, so the hand would call otherwise.
+    // #414's yaku-aware shanten already refuses this call, so
+    // OpenHandYaku is switched off to see the rule on its own.
+    let chi = |config: CpuConfig, whites: &[u32]| {
+        let mut client = offered(config, &WHITE_PAIR_TWO_STEPS, Tile::P6);
+        client.state.all_discards[2] = types(&[Tile::P3, Tile::P3, Tile::P3, Tile::P6]);
+        client.state.all_discards[3] = types(whites);
+        client.select_chi_option(&[[Tile::new(Tile::P4), Tile::new(Tile::P5)]])
+    };
+    let default = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    assert_eq!(chi(default.clone(), &[Tile::Z5, Tile::Z5]), None);
+    let default = default.without_group(HeuristicGroup::OpenHandYaku);
+    let live_tiles = default.clone().with_group(HeuristicGroup::LiveTileCalls);
+    assert!(chi(default, &[Tile::Z5, Tile::Z5]).is_some());
+    assert!(chi(live_tiles.clone(), &[Tile::Z5]).is_some());
+    assert_eq!(chi(live_tiles, &[Tile::Z5, Tile::Z5]), None);
+}
+
+#[test]
+fn test_live_tile_calls_takes_the_chi_with_more_tiles_to_draw() {
+    // #402: with a White pon, 5m onto 3-4m waits on 5m-8m, three 8m of
+    // which are gone; onto 6-7m it waits on 2m-5m. The default CPU takes
+    // the first option.
+    let hand = [
+        Tile::M3,
+        Tile::M4,
+        Tile::M6,
+        Tile::M7,
+        Tile::P2,
+        Tile::P3,
+        Tile::P4,
+        Tile::S5,
+        Tile::S5,
+        Tile::S8,
+    ];
+    let options = [
+        [Tile::new(Tile::M3), Tile::new(Tile::M4)],
+        [Tile::new(Tile::M4), Tile::new(Tile::M6)],
+        [Tile::new(Tile::M6), Tile::new(Tile::M7)],
+    ];
+    let chi = |config: CpuConfig| {
+        let mut client = offered(config, &hand, Tile::M5);
+        client.state.player_melds[1] = vec![Meld {
+            tiles: types(&[Tile::Z5, Tile::Z5, Tile::Z5]),
+            category: MeldType::Pon,
+            from: MeldFrom::Opposite,
+            called_tile: None,
+        }];
+        client.state.all_discards[2] = types(&[Tile::M8, Tile::M8, Tile::M8]);
+        client.select_chi_option(&options)
+    };
+    let default = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    assert_eq!(chi(default.clone()), Some(options[0]));
+    assert_eq!(
+        chi(default.with_group(HeuristicGroup::LiveTileCalls)),
+        Some(options[2])
+    );
+}

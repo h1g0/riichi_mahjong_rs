@@ -145,6 +145,10 @@ heuristic_groups! {
     /// Keep one safe tile until tenpai, for the first discard after a
     /// riichi (#400). Off by default.
     KeepSafeTile,
+    /// Count live tiles in calls: no call that cannot pay off, no chi a
+    /// closed hand can draw itself, and the chi that leaves the most tiles
+    /// to draw (#402). Off by default.
+    LiveTileCalls,
 }
 
 impl HeuristicGroup {
@@ -161,6 +165,11 @@ impl HeuristicGroup {
         // points a game fewer, than without it (2,000 duplicate pairs). It
         // dealt in 0.7 points less often but won 1.5 points less often.
         HeuristicGroup::KeepSafeTile,
+        // #402: 0.013 ± 0.013 worse in average placement, and 131 ± 112
+        // points a game fewer (2,000 pairs). Passing on chis a closed hand
+        // can draw cost 0.6 points of win rate; without that part it made
+        // no difference (+0.000 ± 0.003, 40 ± 31 points fewer).
+        HeuristicGroup::LiveTileCalls,
     ];
 }
 
@@ -1183,6 +1192,13 @@ pub fn judge_pon(ctx: &CallContext, called_tile: Tile) -> CallJudgement {
         }
 
         if ctx.config.level >= CpuLevel::Normal
+            && is_dead_call(ctx, &hand_after, &melds_after)
+            && ctx.config.applies(HeuristicGroup::LiveTileCalls)
+        {
+            return CallJudgement::Forbid;
+        }
+
+        if ctx.config.level >= CpuLevel::Normal
             && is_cheap_distant_call(ctx.state, &hand_after, &melds_after, ctx.config)
             && ctx.config.applies(HeuristicGroup::CheapDistantCall)
         {
@@ -1368,6 +1384,66 @@ fn straight_route_penalty(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
     }
 }
 
+/// Live tiles completing a closed hand's shape at or above which it
+/// passes on the chi and draws the tile itself (#402).
+const LIVE_TILES_TO_WAIT: u32 = 6;
+
+/// #402 (normal+): whether a call cannot pay off with the tiles left: the
+/// yaku it relies on is a value-honour pair with no copy left, or after it
+/// no live tile advances the hand.
+fn is_dead_call(ctx: &CallContext, hand_after: &[Tile], melds_after: &[Meld]) -> bool {
+    let state = ctx.state;
+    let visible = state.visible_tile_counts();
+    let strict =
+        ctx.config.level >= CpuLevel::Normal && ctx.config.uses(HeuristicGroup::StrictProspect);
+    let prospect = |visible: Option<&[u8; 34]>| {
+        has_yaku_prospect_seeing(
+            hand_after,
+            melds_after,
+            state.my_seat_wind,
+            state.round_wind,
+            strict,
+            state.opened_all_inside,
+            visible,
+        )
+    };
+    (prospect(None) && !prospect(Some(&visible)))
+        || best_acceptance(state, hand_after, melds_after) == 0
+}
+
+/// #402 (normal+): whether a closed hand had better draw the tile a chi
+/// would take: [`LIVE_TILES_TO_WAIT`] or more copies of the tiles that
+/// complete the shape are left. An open hand has no closed value to keep.
+fn chi_waits_for_the_draw(state: &CpuGameState, called_tile: Tile, hand_tiles: [Tile; 2]) -> bool {
+    if state.my_melds().iter().any(|m| m.from != MeldFrom::Myself) {
+        return false;
+    }
+    let (lo, hi) = {
+        let (a, b) = (hand_tiles[0].get(), hand_tiles[1].get());
+        (a.min(b), a.max(b))
+    };
+    let rank = |t: TileType| t % 9;
+    let completing: Vec<TileType> = if hi - lo == 2 {
+        vec![lo + 1]
+    } else {
+        let mut tiles = Vec::new();
+        if rank(lo) > 0 {
+            tiles.push(lo - 1);
+        }
+        if rank(hi) < 8 {
+            tiles.push(hi + 1);
+        }
+        tiles
+    };
+    debug_assert!(completing.contains(&called_tile.get()));
+    let visible = state.visible_tile_counts();
+    let live: u32 = completing
+        .iter()
+        .map(|&t| 4u32.saturating_sub(visible[t as usize] as u32))
+        .sum();
+    live >= LIVE_TILES_TO_WAIT
+}
+
 /// Heuristic verdict on a chii.
 ///
 /// Applies the same rules as `judge_pon` minus the value-honour
@@ -1382,6 +1458,13 @@ pub fn judge_chi(ctx: &CallContext, called_tile: Tile, hand_tiles: [Tile; 2]) ->
     }
 
     if ctx.state.my_melds().len() >= 3 && ctx.config.applies(HeuristicGroup::AvoidBareTanki) {
+        return CallJudgement::Forbid;
+    }
+
+    if ctx.config.level >= CpuLevel::Normal
+        && chi_waits_for_the_draw(ctx.state, called_tile, hand_tiles)
+        && ctx.config.applies(HeuristicGroup::LiveTileCalls)
+    {
         return CallJudgement::Forbid;
     }
 
@@ -1402,6 +1485,13 @@ pub fn judge_chi(ctx: &CallContext, called_tile: Tile, hand_tiles: [Tile; 2]) ->
         }
 
         if !yaku_call_allowed(ctx, &hand_after, &melds_after) {
+            return CallJudgement::Forbid;
+        }
+
+        if ctx.config.level >= CpuLevel::Normal
+            && is_dead_call(ctx, &hand_after, &melds_after)
+            && ctx.config.applies(HeuristicGroup::LiveTileCalls)
+        {
             return CallJudgement::Forbid;
         }
 
@@ -2115,6 +2205,29 @@ fn has_yaku_prospect_with_rules(
     strict: bool,
     opened_all_inside: bool,
 ) -> bool {
+    has_yaku_prospect_seeing(
+        hand_tiles,
+        melds,
+        seat_wind,
+        round_wind,
+        strict,
+        opened_all_inside,
+        None,
+    )
+}
+
+/// [`has_yaku_prospect_with_rules`]; with `visible`
+/// ([`CpuGameState::visible_tile_counts`]), a value-honour pair whose
+/// other two copies are visible gives no prospect (#402).
+fn has_yaku_prospect_seeing(
+    hand_tiles: &[Tile],
+    melds: &[Meld],
+    seat_wind: Wind,
+    round_wind: Wind,
+    strict: bool,
+    opened_all_inside: bool,
+    visible: Option<&[u8; 34]>,
+) -> bool {
     let mut counts = [0u8; 34];
     for t in hand_tiles {
         counts[t.get() as usize] += 1;
@@ -2126,7 +2239,8 @@ fn has_yaku_prospect_with_rules(
     }
 
     for yh in get_yakuhai_types(seat_wind, round_wind) {
-        if counts[yh as usize] >= 2 {
+        let dead_pair = counts[yh as usize] == 2 && visible.is_some_and(|v| v[yh as usize] >= 4);
+        if counts[yh as usize] >= 2 && !dead_pair {
             return true;
         }
     }

@@ -3428,3 +3428,79 @@ fn test_keep_safe_tile_gives_way_to_tenpai() {
         0.0
     );
 }
+
+// --- Live tiles in calls (#402) ---
+
+#[test]
+fn test_chi_waits_for_the_draw_counts_the_completing_tiles() {
+    // #402: a closed two-sided shape has eight completing tiles; a closed
+    // or edge shape has four at most, below LIVE_TILES_TO_WAIT.
+    let mut state = CpuGameState::new();
+    state.my_seat_wind = Wind::South;
+    let waits = |state: &CpuGameState, called: u32, hand: [u32; 2]| {
+        chi_waits_for_the_draw(state, Tile::new(called), hand.map(Tile::new))
+    };
+    assert!(waits(&state, Tile::P6, [Tile::P4, Tile::P5]));
+    assert!(waits(&state, Tile::P3, [Tile::P5, Tile::P4]));
+    assert!(!waits(&state, Tile::P5, [Tile::P4, Tile::P6]));
+    assert!(!waits(&state, Tile::M3, [Tile::M1, Tile::M2]));
+    assert!(!waits(&state, Tile::S7, [Tile::S8, Tile::S9]));
+
+    // Three copies gone leave five.
+    state.all_discards[0] = tiles(&[Tile::P3, Tile::P3, Tile::P6]);
+    assert!(!waits(&state, Tile::P6, [Tile::P4, Tile::P5]));
+
+    // An open hand calls whatever is left.
+    state.all_discards[0].clear();
+    state.player_melds[1] = vec![Meld {
+        tiles: tiles(&[Tile::Z5, Tile::Z5, Tile::Z5]),
+        category: MeldType::Pon,
+        from: MeldFrom::Opposite,
+        called_tile: None,
+    }];
+    assert!(!waits(&state, Tile::P6, [Tile::P4, Tile::P5]));
+}
+
+#[test]
+fn test_judge_pon_refuses_a_call_with_no_live_tile_after_it() {
+    // #402: with a White pon and a 1-2-3p chi, a 5s pon leaves 1m-1m-9m-9m
+    // and Red: tenpai on 1m and 9m once Red goes, and every other 1m and
+    // 9m is already discarded.
+    let mut state = CpuGameState::new();
+    state.my_seat_wind = Wind::South;
+    state.my_hand = tiles(&[
+        Tile::S5,
+        Tile::S5,
+        Tile::M1,
+        Tile::M1,
+        Tile::M9,
+        Tile::M9,
+        Tile::Z7,
+    ]);
+    state.player_melds[1] = vec![
+        Meld {
+            tiles: tiles(&[Tile::Z5, Tile::Z5, Tile::Z5]),
+            category: MeldType::Pon,
+            from: MeldFrom::Opposite,
+            called_tile: None,
+        },
+        Meld {
+            tiles: tiles(&[Tile::P1, Tile::P2, Tile::P3]),
+            category: MeldType::Chi,
+            from: MeldFrom::Previous,
+            called_tile: None,
+        },
+    ];
+    state.all_discards[2] = tiles(&[Tile::M1, Tile::M1, Tile::M9]);
+    let default = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    let live_tiles = default.clone().with_group(HeuristicGroup::LiveTileCalls);
+    let judge = |state: &CpuGameState, config: &CpuConfig| {
+        judge_pon(&CallContext { state, config }, Tile::new(Tile::S5))
+    };
+
+    // One 9m is still live.
+    assert_eq!(judge(&state, &live_tiles), CallJudgement::Neutral);
+    state.all_discards[2].push(Tile::new(Tile::M9));
+    assert_eq!(judge(&state, &default), CallJudgement::Neutral);
+    assert_eq!(judge(&state, &live_tiles), CallJudgement::Forbid);
+}
