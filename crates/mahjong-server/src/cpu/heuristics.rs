@@ -20,7 +20,8 @@ use mahjong_core::winning_hand::name::Form;
 use super::client::{CpuConfig, CpuLevel, is_yakuhai};
 use super::defense::{self, ORPHAN_TYPES};
 use super::evaluator::{
-    DiscardCandidate, count_dora, estimate_hand_value, get_yakuhai_types, pei_dora_count,
+    DiscardCandidate, count_acceptance, count_dora, estimate_hand_value, get_yakuhai_types,
+    pei_dora_count,
 };
 use super::state::CpuGameState;
 use super::yaku_route::yaku_aware_shanten;
@@ -130,6 +131,9 @@ heuristic_groups! {
     /// Near the exhaustive draw, call for a formal tenpai even without a
     /// yaku, given a safe discard against any threat (#409).
     KeishikiCall,
+    /// One step from tenpai against a threat, fold unless the hand is
+    /// valuable, or the dealer's wide shape (#411).
+    OneShantenFold,
     /// A second-half leader avoids deal-ins above all (#188).
     TopFold,
     /// Final-round gaps, being far behind, the dealer seat and the stakes on
@@ -1259,6 +1263,61 @@ pub enum PushJudgement {
 /// 8,000 and 12,000 measured, only 4,000 cost no placement.
 const TOP_FOLD_MIN_LEAD: i32 = 4000;
 
+/// Hand value ([`estimate_hand_value`]) at which a hand one step from
+/// tenpai keeps pushing against a single threat: one dora, or a
+/// value-honour pair and more (#411). Of 2, 4 and 6 measured, all gained
+/// alike; 2 alone kept the win rate.
+const ONE_SHANTEN_PUSH_VALUE: f64 = 2.0;
+
+/// The same against two or more threats (#411).
+const ONE_SHANTEN_PUSH_VALUE_MULTI: f64 = 6.0;
+
+/// Tenpai-making tiles left at which the dealer's hand one step from
+/// tenpai keeps pushing against a single threat whatever its value (#411).
+const ONE_SHANTEN_WIDE_ACCEPTANCE: u32 = 16;
+
+/// #411: whether a hand one step from tenpai is worth pushing against
+/// `threat_count` threats: a valuable hand, or, against a single threat,
+/// the dealer's wide shape.
+fn one_shanten_worth_pushing(
+    state: &CpuGameState,
+    all_tiles: &[Tile],
+    melds: &[Meld],
+    threat_count: usize,
+) -> bool {
+    let value = estimate_hand_value(all_tiles, state.my_melds(), state);
+    if threat_count >= 2 {
+        return value >= ONE_SHANTEN_PUSH_VALUE_MULTI;
+    }
+    if value >= ONE_SHANTEN_PUSH_VALUE {
+        return true;
+    }
+    state.my_seat_wind == Wind::East
+        && best_acceptance(state, all_tiles, melds) >= ONE_SHANTEN_WIDE_ACCEPTANCE
+}
+
+/// Tiles left that would advance the hand, after its best discard when it
+/// holds a drawn tile.
+fn best_acceptance(state: &CpuGameState, all_tiles: &[Tile], melds: &[Meld]) -> u32 {
+    let visible = state.visible_tile_counts();
+    let shanten_of = |tiles: &[Tile]| {
+        calc_shanten_number(&Hand::new_with_melds(tiles.to_vec(), melds.to_vec(), None))
+    };
+    if all_tiles.len() % 3 != 2 {
+        return count_acceptance(all_tiles, melds, &visible, shanten_of(all_tiles));
+    }
+    let shanten = shanten_of(all_tiles);
+    (0..all_tiles.len())
+        .filter_map(|i| {
+            let mut rest = all_tiles.to_vec();
+            rest.remove(i);
+            let after = shanten_of(&rest);
+            (after <= shanten).then(|| count_acceptance(&rest, melds, &visible, after))
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 /// Push-or-fold verdict when threats exist (#178, normal+).
 ///
 /// - Tenpai: push a good shape with any of high value / dealer / a single
@@ -1268,6 +1327,8 @@ const TOP_FOLD_MIN_LEAD: i32 = 4000;
 ///   stakes raise the value of a cheap tenpai (#191, strong).
 /// - A leader in the second half folds everything but a mangan-class
 ///   good-shape tenpai (#188).
+/// - 1-shanten: fold unless the hand is valuable, or the dealer's wide
+///   shape against a single threat (#411).
 /// - 2-shanten: keep pushing a high-value hand against a single threat;
 ///   when far behind the value bar drops (#189).
 /// - Everything else defers to the personality/threshold judgement.
@@ -1275,7 +1336,10 @@ pub fn judge_push(ctx: &CallContext, threat_count: usize) -> PushJudgement {
     if !ctx.config.heuristics_enabled || ctx.config.level < CpuLevel::Normal || threat_count == 0 {
         return PushJudgement::Neutral;
     }
-    if !ctx.config.uses(HeuristicGroup::PushFold) && !ctx.config.uses(HeuristicGroup::TopFold) {
+    if !ctx.config.uses(HeuristicGroup::PushFold)
+        && !ctx.config.uses(HeuristicGroup::TopFold)
+        && !ctx.config.uses(HeuristicGroup::OneShantenFold)
+    {
         return PushJudgement::Neutral;
     }
 
@@ -1374,6 +1438,16 @@ pub fn judge_push(ctx: &CallContext, threat_count: usize) -> PushJudgement {
 
     // #188: a second-half leader never pushes below tenpai.
     if leader_defends {
+        return PushJudgement::Fold;
+    }
+
+    // #411: one step from tenpai, push only a hand worth the risk. The
+    // fold keeps the shape where it can: at one step, Strong plays mawashi
+    // (#179).
+    if shanten.as_i32() == 1
+        && !one_shanten_worth_pushing(ctx.state, &all_tiles, &melds, threat_count)
+        && ctx.config.applies(HeuristicGroup::OneShantenFold)
+    {
         return PushJudgement::Fold;
     }
 

@@ -2899,3 +2899,103 @@ fn test_cheap_call_allowed_for_the_final_round_leader() {
         CallJudgement::Forbid
     );
 }
+
+// --- One step from tenpai against a threat (#411) ---
+
+/// The issue's hand: West, one step from tenpai with two closed waits, no
+/// yaku and no dora, having drawn 5p.
+const KANCHAN_ONE_SHANTEN: [u32; 14] = [
+    Tile::M3,
+    Tile::M7,
+    Tile::M8,
+    Tile::M9,
+    Tile::P1,
+    Tile::P2,
+    Tile::P3,
+    Tile::P8,
+    Tile::P8,
+    Tile::S1,
+    Tile::S3,
+    Tile::S7,
+    Tile::S9,
+    Tile::P5,
+];
+
+/// Three two-sided shapes, having drawn 7s: one step from tenpai on two
+/// of them after discarding from the third (16 tiles make tenpai).
+const WIDE_ONE_SHANTEN: [u32; 14] = [
+    Tile::M7,
+    Tile::M8,
+    Tile::M9,
+    Tile::M4,
+    Tile::M5,
+    Tile::P4,
+    Tile::P5,
+    Tile::P6,
+    Tile::P8,
+    Tile::P8,
+    Tile::S2,
+    Tile::S3,
+    Tile::S6,
+    Tile::S7,
+];
+
+fn one_shanten_state(hand: &[u32], seat: Wind) -> CpuGameState {
+    let mut state = CpuGameState::new();
+    state.my_seat_wind = seat;
+    state.remaining_tiles = 50;
+    state.my_hand = tiles(&hand[..13]);
+    state.my_drawn = Some(Tile::new(hand[13]));
+    // South is in riichi.
+    state.player_riichi[1] = true;
+    state.all_discards[1] = tiles(&[Tile::Z4, Tile::M9, Tile::S1, Tile::P9]);
+    state
+}
+
+fn judge_push_with(state: &CpuGameState, config: &CpuConfig, threats: usize) -> PushJudgement {
+    judge_push(&CallContext { state, config }, threats)
+}
+
+#[test]
+fn test_judge_push_folds_a_cheap_one_shanten() {
+    // #411: a cheap hand with two closed waits used to push against a
+    // riichi.
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    let state = one_shanten_state(&KANCHAN_ONE_SHANTEN, Wind::West);
+    assert_eq!(judge_push_with(&state, &config, 1), PushJudgement::Fold);
+
+    // One dora (the 3m) is worth pushing against one threat.
+    let mut one_dora = state.clone();
+    one_dora.dora_indicators = vec![Tile::new(Tile::M2)];
+    assert_eq!(
+        judge_push_with(&one_dora, &config, 1),
+        PushJudgement::Neutral
+    );
+    assert_eq!(judge_push_with(&one_dora, &config, 2), PushJudgement::Fold);
+
+    // Two dora (the 8p pair) are too, but not against two threats.
+    let mut valuable = state.clone();
+    valuable.dora_indicators = vec![Tile::new(Tile::P7)];
+    assert_eq!(
+        judge_push_with(&valuable, &config, 1),
+        PushJudgement::Neutral
+    );
+    assert_eq!(judge_push_with(&valuable, &config, 2), PushJudgement::Fold);
+
+    // Without the group, the legacy judgement pushes.
+    let without = config.without_group(HeuristicGroup::OneShantenFold);
+    assert_eq!(judge_push_with(&state, &without, 1), PushJudgement::Neutral);
+}
+
+#[test]
+fn test_judge_push_dealer_pushes_a_wide_one_shanten() {
+    // #411: the dealer keeps pushing a wide shape against one threat,
+    // cheap as it is; a non-dealer folds it.
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    let dealer = one_shanten_state(&WIDE_ONE_SHANTEN, Wind::East);
+    assert_eq!(judge_push_with(&dealer, &config, 1), PushJudgement::Neutral);
+    assert_eq!(judge_push_with(&dealer, &config, 2), PushJudgement::Fold);
+
+    let child = one_shanten_state(&WIDE_ONE_SHANTEN, Wind::West);
+    assert_eq!(judge_push_with(&child, &config, 1), PushJudgement::Fold);
+}
