@@ -3275,6 +3275,48 @@ fn test_straight_route_shanten() {
 }
 
 #[test]
+fn test_straight_route_shanten_needs_a_live_fourth_meld() {
+    // Review of #443: 56s cannot become the fourth meld once every 4s and
+    // 7s is visible, so the hand is two steps from the straight, not one.
+    let mut state = straight_state();
+    state.all_discards[1] = tiles(&[Tile::S4; 4]);
+    state.all_discards[2] = tiles(&[Tile::S7; 4]);
+    let melds = vec![chi_meld(Tile::M1)];
+    let hand = tiles(&[
+        Tile::M4,
+        Tile::M5,
+        Tile::M6,
+        Tile::M7,
+        Tile::M8,
+        Tile::P2,
+        Tile::P2,
+        Tile::P7,
+        Tile::S5,
+        Tile::S6,
+    ]);
+    assert_eq!(straight_route_shanten(&state, &hand, &melds), Some(2));
+
+    // A single cannot become the pair once its other copies are visible
+    // either: 2p and 7p are both dead, so the pair needs two new tiles.
+    let mut state = straight_state();
+    state.all_discards[1] = tiles(&[Tile::P2, Tile::P2, Tile::P7, Tile::P7]);
+    state.all_discards[2] = tiles(&[Tile::P7]);
+    let hand = tiles(&[
+        Tile::M4,
+        Tile::M5,
+        Tile::M6,
+        Tile::M7,
+        Tile::M8,
+        Tile::P2,
+        Tile::P7,
+        Tile::S5,
+        Tile::S6,
+        Tile::S7,
+    ]);
+    assert_eq!(straight_route_shanten(&state, &hand, &melds), Some(2));
+}
+
+#[test]
 fn test_straight_route_patterns() {
     // #404: the called 123m and the hand's 456m and 78m make the Pure
     // Straight with one tile missing.
