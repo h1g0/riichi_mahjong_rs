@@ -115,6 +115,22 @@ pub enum CallStyle {
     Wider,
 }
 
+/// Which yaku a call may rely on, for comparing ways of playing (#404).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YakuCallStyle {
+    /// Only calls whose yaku is settled when made: a value-honour triplet,
+    /// a hand of simples only, or a flush.
+    Settled,
+    /// As `Settled`, and also All Simples with up to two terminals or
+    /// honours still to discard (#164).
+    SettledOrKuitan,
+    /// Any call with a yaku prospect (#162), as without a style.
+    Prospect,
+    /// Also Mixed Triple Sequence and Pure Straight prospects, whose tiles
+    /// the open hand then keeps.
+    Broad,
+}
+
 /// CPU configuration: level plus personality.
 #[derive(Debug, Clone)]
 pub struct CpuConfig {
@@ -132,6 +148,9 @@ pub struct CpuConfig {
     /// How the CPU calls; `None` follows the personality (#403). The call
     /// restrictions of the heuristics apply either way.
     pub call_style: Option<CallStyle>,
+    /// Which yaku a call may rely on; `None` is
+    /// [`YakuCallStyle::Prospect`] (#404).
+    pub yaku_calls: Option<YakuCallStyle>,
 }
 
 impl CpuConfig {
@@ -144,7 +163,14 @@ impl CpuConfig {
             heuristics_enabled: true,
             disabled_groups: 0,
             call_style: None,
+            yaku_calls: None,
         }
+    }
+
+    /// Returns a copy whose calls rely on yaku as `style` says (#404).
+    pub fn with_yaku_calls(mut self, style: YakuCallStyle) -> Self {
+        self.yaku_calls = Some(style);
+        self
     }
 
     /// Returns a copy that calls in `style` whatever its personality

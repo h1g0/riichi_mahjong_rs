@@ -185,6 +185,17 @@ against each other, give one to both CPUs with `--base` and measure the others:
 cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 --base calls=closer calls=closed calls=value calls=wider
 ```
 
+`yaku=<style>` sets which yaku a call may rely on. `settled` makes only calls
+whose yaku is settled when made (a value-honour triplet, simples only, or a
+flush), `kuitan` also allows All Simples with up to two terminals or honours
+still to discard, `prospect` calls on any yaku prospect as the CPU does now,
+and `broad` also counts Mixed Triple Sequence and Pure Straight prospects and
+keeps their tiles after the call:
+
+```sh
+cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 yaku=settled yaku=kuitan yaku=broad
+```
+
 A second example counts, for each group, the decisions it has a say in
 (`applied`) and the decisions that switching it off changes (`changed`). A
 group that never applies had no chance; one that applies often but changes

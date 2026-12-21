@@ -2964,3 +2964,314 @@ fn test_judge_push_dealer_pushes_a_wide_one_shanten() {
     let child = one_shanten_state(&WIDE_ONE_SHANTEN, Wind::West);
     assert_eq!(judge_push_with(&child, &config, 1), PushJudgement::Fold);
 }
+
+// --- #404: yaku settled at the call ---
+
+/// White pair + 23m 45p 678p 12s 77s: the S7 pon leaves the White pair
+/// as the only yaku, a value-honour call made later (役牌バック). The S1
+/// keeps it from counting as All Simples with two honours to discard.
+fn yakuhai_back_state() -> CpuGameState {
+    call_state_with_hand(tiles(&[
+        Tile::Z5,
+        Tile::Z5,
+        Tile::M2,
+        Tile::M3,
+        Tile::P4,
+        Tile::P5,
+        Tile::P6,
+        Tile::P7,
+        Tile::P8,
+        Tile::S1,
+        Tile::S2,
+        Tile::S7,
+        Tile::S7,
+    ]))
+}
+
+fn judge_pon_in(state: &CpuGameState, style: Option<YakuCallStyle>, tile: u32) -> CallJudgement {
+    let mut config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    config.yaku_calls = style;
+    let ctx = CallContext {
+        state,
+        config: &config,
+    };
+    judge_pon(&ctx, Tile::new(tile))
+}
+
+#[test]
+fn test_settled_style_refuses_a_yakuhai_back_pon() {
+    // #404: the S7 pon relies on the White pair still to be called.
+    let state = yakuhai_back_state();
+    let (hand_after, melds_after) = hand_after_pon(&state, Tile::new(Tile::S7)).unwrap();
+    assert!(!yaku_settled(&state, &hand_after, &melds_after));
+    assert_eq!(
+        judge_pon_in(&state, Some(YakuCallStyle::Settled), Tile::S7),
+        CallJudgement::Forbid
+    );
+    assert_eq!(
+        judge_pon_in(&state, Some(YakuCallStyle::SettledOrKuitan), Tile::S7),
+        CallJudgement::Forbid
+    );
+    // The prospect is enough without a style or with Prospect.
+    assert_eq!(judge_pon_in(&state, None, Tile::S7), CallJudgement::Neutral);
+    assert_eq!(
+        judge_pon_in(&state, Some(YakuCallStyle::Prospect), Tile::S7),
+        CallJudgement::Neutral
+    );
+
+    // The White pon settles the yaku itself.
+    let (hand_after, melds_after) = hand_after_pon(&state, Tile::new(Tile::Z5)).unwrap();
+    assert!(yaku_settled(&state, &hand_after, &melds_after));
+    assert_eq!(
+        judge_pon_in(&state, Some(YakuCallStyle::Settled), Tile::Z5),
+        CallJudgement::Encourage
+    );
+}
+
+/// 33s 234m 345p 456s 56m, the last tiles replaced by `orphans`.
+fn kuitan_state(orphans: &[u32]) -> CpuGameState {
+    let mut hand = vec![
+        Tile::S3,
+        Tile::S3,
+        Tile::M2,
+        Tile::M3,
+        Tile::M4,
+        Tile::P3,
+        Tile::P4,
+        Tile::P5,
+        Tile::S4,
+        Tile::S5,
+        Tile::S6,
+        Tile::M5,
+        Tile::M6,
+    ];
+    hand.truncate(13 - orphans.len());
+    hand.extend_from_slice(orphans);
+    call_state_with_hand(tiles(&hand))
+}
+
+#[test]
+fn test_settled_style_and_all_simples() {
+    // #404: a hand of simples only is settled at the call.
+    let state = kuitan_state(&[]);
+    assert_eq!(
+        judge_pon_in(&state, Some(YakuCallStyle::Settled), Tile::S3),
+        CallJudgement::Neutral
+    );
+
+    // A terminal still in the hand: only the kuitan variant calls.
+    let state = kuitan_state(&[Tile::M9]);
+    let (hand_after, melds_after) = hand_after_pon(&state, Tile::new(Tile::S3)).unwrap();
+    assert!(!yaku_settled(&state, &hand_after, &melds_after));
+    assert!(kuitan_with_few_orphans(&state, &hand_after, &melds_after));
+    assert_eq!(
+        judge_pon_in(&state, Some(YakuCallStyle::Settled), Tile::S3),
+        CallJudgement::Forbid
+    );
+    assert_eq!(
+        judge_pon_in(&state, Some(YakuCallStyle::SettledOrKuitan), Tile::S3),
+        CallJudgement::Neutral
+    );
+
+    // Three terminals or honours are no kuitan at all.
+    let state = kuitan_state(&[Tile::M9, Tile::P1, Tile::Z3]);
+    let (hand_after, melds_after) = hand_after_pon(&state, Tile::new(Tile::S3)).unwrap();
+    assert!(!kuitan_with_few_orphans(&state, &hand_after, &melds_after));
+
+    // Without open All Simples, nothing is settled.
+    let mut state = kuitan_state(&[]);
+    state.opened_all_inside = false;
+    let (hand_after, melds_after) = hand_after_pon(&state, Tile::new(Tile::S3)).unwrap();
+    assert!(!yaku_settled(&state, &hand_after, &melds_after));
+}
+
+#[test]
+fn test_yaku_settled_by_a_flush() {
+    // #404: a one-suit hand with honours is settled (Half Flush).
+    let state = call_state_with_hand(tiles(&[
+        Tile::M1,
+        Tile::M2,
+        Tile::M3,
+        Tile::M5,
+        Tile::M6,
+        Tile::M7,
+        Tile::M8,
+        Tile::M9,
+        Tile::M9,
+        Tile::Z3,
+        Tile::Z3,
+    ]));
+    let melds = vec![chi_meld(Tile::M2)];
+    assert!(yaku_settled(&state, &state.my_hand, &melds));
+    let melds = vec![chi_meld(Tile::P2)];
+    assert!(!yaku_settled(&state, &state.my_hand, &melds));
+}
+
+/// 12m 456m 78m 22p 7p 56s West: the M3 chi leaves the Pure Straight,
+/// short of M9, as the only yaku (片アガリ).
+fn straight_state() -> CpuGameState {
+    call_state_with_hand(tiles(&[
+        Tile::M1,
+        Tile::M2,
+        Tile::M4,
+        Tile::M5,
+        Tile::M6,
+        Tile::M7,
+        Tile::M8,
+        Tile::P2,
+        Tile::P2,
+        Tile::P7,
+        Tile::S5,
+        Tile::S6,
+        Tile::Z3,
+    ]))
+}
+
+fn judge_straight_chi(state: &CpuGameState, style: Option<YakuCallStyle>) -> CallJudgement {
+    let mut config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    config.yaku_calls = style;
+    let ctx = CallContext {
+        state,
+        config: &config,
+    };
+    judge_chi(
+        &ctx,
+        Tile::new(Tile::M3),
+        [Tile::new(Tile::M1), Tile::new(Tile::M2)],
+    )
+}
+
+#[test]
+fn test_broad_style_calls_for_a_straight() {
+    // #404: only the broad style counts the Pure Straight.
+    let state = straight_state();
+    assert_eq!(judge_straight_chi(&state, None), CallJudgement::Forbid);
+    assert_eq!(
+        judge_straight_chi(&state, Some(YakuCallStyle::Prospect)),
+        CallJudgement::Forbid
+    );
+    assert_ne!(
+        judge_straight_chi(&state, Some(YakuCallStyle::Broad)),
+        CallJudgement::Forbid
+    );
+
+    // With every M9 gone the straight is dead, and so is the call.
+    let mut dead = state.clone();
+    dead.all_discards[1] = tiles(&[Tile::M9, Tile::M9, Tile::M9, Tile::M9]);
+    assert_eq!(
+        judge_straight_chi(&dead, Some(YakuCallStyle::Broad)),
+        CallJudgement::Forbid
+    );
+}
+
+#[test]
+fn test_straight_route_patterns() {
+    // #404: the called 123m and the hand's 456m and 78m make the Pure
+    // Straight with one tile missing.
+    let state = straight_state();
+    let hand = tiles(&[
+        Tile::M4,
+        Tile::M5,
+        Tile::M6,
+        Tile::M7,
+        Tile::M8,
+        Tile::P2,
+        Tile::P2,
+        Tile::P7,
+        Tile::S5,
+        Tile::S6,
+        Tile::Z3,
+    ]);
+    let melds = vec![chi_meld(Tile::M1)];
+    let straight: [TileType; 9] = std::array::from_fn(|i| Tile::M1 + i as TileType);
+    assert_eq!(straight_route(&state, &hand, &melds), Some(straight));
+
+    // A Mixed Triple Sequence of 345 short of S4 and S5.
+    let hand = tiles(&[
+        Tile::M3,
+        Tile::M4,
+        Tile::M5,
+        Tile::P3,
+        Tile::P4,
+        Tile::P5,
+        Tile::S3,
+        Tile::Z3,
+        Tile::Z3,
+        Tile::Z6,
+        Tile::Z7,
+    ]);
+    let melds = vec![pon_meld(Tile::P9)];
+    let triple = [
+        Tile::M3,
+        Tile::M4,
+        Tile::M5,
+        Tile::P3,
+        Tile::P4,
+        Tile::P5,
+        Tile::S3,
+        Tile::S4,
+        Tile::S5,
+    ];
+    assert_eq!(straight_route(&state, &hand, &melds), Some(triple));
+
+    // Two melds outside the pattern leave no room for it.
+    let melds = vec![pon_meld(Tile::P9), pon_meld(Tile::Z6)];
+    assert_eq!(straight_route(&state, &hand, &melds), None);
+
+    // Three tiles missing are too many.
+    let hand = tiles(&[
+        Tile::M3,
+        Tile::M4,
+        Tile::M5,
+        Tile::P3,
+        Tile::P4,
+        Tile::Z3,
+        Tile::Z3,
+        Tile::Z5,
+        Tile::Z6,
+        Tile::Z7,
+        Tile::S9,
+    ]);
+    let melds = vec![pon_meld(Tile::P9)];
+    assert_eq!(straight_route(&state, &hand, &melds), None);
+}
+
+#[test]
+fn test_straight_route_penalty_keeps_the_pattern_tiles() {
+    // #404: after the M3 chi, the broad style keeps M7 and M8 and lets
+    // the P7 go.
+    let mut state = straight_state();
+    state.my_hand = tiles(&[
+        Tile::M4,
+        Tile::M5,
+        Tile::M6,
+        Tile::M7,
+        Tile::M8,
+        Tile::P2,
+        Tile::P2,
+        Tile::P7,
+        Tile::S5,
+        Tile::S6,
+        Tile::Z3,
+    ]);
+    state.player_melds[0] = vec![chi_meld(Tile::M1)];
+    let after_call = state.my_hand.iter().map(Tile::get).collect::<Vec<_>>();
+    let penalty = |state: &CpuGameState, style: Option<YakuCallStyle>, tile: u32| {
+        let mut config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+        config.yaku_calls = style;
+        let candidate = candidate_from(&after_call, tile, 0.5);
+        straight_route_penalty(&attack_ctx(state, &config), &candidate)
+    };
+    let broad = Some(YakuCallStyle::Broad);
+    assert_eq!(penalty(&state, broad, Tile::M7), -STRAIGHT_ROUTE_PENALTY);
+    assert_eq!(penalty(&state, broad, Tile::M8), -STRAIGHT_ROUTE_PENALTY);
+    assert_eq!(penalty(&state, broad, Tile::P7), 0.0);
+    // Without the broad style it does nothing.
+    assert_eq!(penalty(&state, None, Tile::M7), 0.0);
+
+    // Another yaku prospect (a White pair) frees the pattern tiles.
+    let mut white = state.clone();
+    white.my_hand.truncate(9);
+    white.my_hand.extend(tiles(&[Tile::Z5, Tile::Z5]));
+    assert_eq!(penalty(&white, broad, Tile::M7), 0.0);
+}
