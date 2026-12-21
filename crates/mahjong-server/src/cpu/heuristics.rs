@@ -157,6 +157,9 @@ heuristic_groups! {
     /// Far behind, weigh hand value more in discards, and from the second
     /// half pass on cheap calls (#430). Off by default.
     FarBehindValue,
+    /// Wait for an early bad-shape tenpai to improve (#172), counting
+    /// only the draws that really make a good wait (#420). Off by default.
+    Tegawari,
 }
 
 impl HeuristicGroup {
@@ -187,6 +190,11 @@ impl HeuristicGroup {
         // points a game fewer (2,000 pairs). The call rule alone, and a
         // discard weight of 5, made no difference either.
         HeuristicGroup::FarBehindValue,
+        // #172: with the count fixed in #420, +0.000 ± 0.002 in average
+        // placement and 9 ± 18 points a game fewer at 12 upgrades (2,000
+        // pairs); 8 and 4 made no difference either. With the old count
+        // it was 0.011 ± 0.004 worse (#398).
+        HeuristicGroup::Tegawari,
     ];
 }
 
@@ -1999,6 +2007,16 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
     if wait_count <= 4 {
         let turn = ctx.state.turn();
 
+        // `uses` comes first, as the count tries every draw.
+        if ctx.config.level >= CpuLevel::Strong
+            && turn <= 6
+            && ctx.config.uses(HeuristicGroup::Tegawari)
+            && good_shape_upgrade_draws(&remaining, &melds, &visible) >= TEGAWARI_MIN_UPGRADES
+            && ctx.config.applies(HeuristicGroup::Tegawari)
+        {
+            return RiichiJudgement::Damaten;
+        }
+
         if ctx.config.level >= CpuLevel::Normal {
             let max_han = values.iter().flatten().max().copied().unwrap_or(0);
             // A cheap bad shape holds back mid-to-late game...
@@ -2017,6 +2035,55 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
     }
 
     RiichiJudgement::Neutral
+}
+
+/// Live upgrade draws at or above which an early bad-shape tenpai waits a
+/// turn instead of declaring (#172). Set when the count was wrong (#420);
+/// with the right count no threshold measured better.
+const TEGAWARI_MIN_UPGRADES: u32 = 12;
+
+/// Live copies of the draws that upgrade a bad-shape tenpai (#172): after
+/// the draw, some discard leaves a tenpai with 6+ live waits. Winning
+/// tiles are wins, not upgrades. Used to count every neighbour of a suit
+/// tile, completed sets included (#420).
+fn good_shape_upgrade_draws(remaining: &[Tile], melds: &[Meld], visible: &[u8; 34]) -> u32 {
+    let waits = waiting_tiles(remaining, melds);
+    let mut held = [false; 34];
+    for t in remaining {
+        held[t.get() as usize] = true;
+    }
+    // A draw that changes the wait touches a held tile: a far tile can only
+    // become a tanki, never six waits.
+    let near_held = |t: usize| {
+        if t >= 27 {
+            return held[t];
+        }
+        let suit_start = t - t % 9;
+        (t.saturating_sub(2).max(suit_start)..=(t + 2).min(suit_start + 8)).any(|n| held[n])
+    };
+
+    (0..Tile::LEN as TileType)
+        .filter(|&t| visible[t as usize] < 4 && !waits.contains(&t) && near_held(t as usize))
+        .filter(|&t| {
+            let mut seen = *visible;
+            seen[t as usize] += 1;
+            let mut hand = remaining.to_vec();
+            hand.push(Tile::new(t));
+            let mut tried = [false; 34];
+            (0..hand.len()).any(|i| {
+                let discard = hand[i].get() as usize;
+                if std::mem::replace(&mut tried[discard], true) {
+                    return false;
+                }
+                let mut after = hand.clone();
+                after.remove(i);
+                let tenpai = Hand::new_with_melds(after.clone(), melds.to_vec(), None);
+                calc_shanten_number(&tenpai).is_ready()
+                    && remaining_wait_count(&after, melds, &seen) >= 6
+            })
+        })
+        .map(|t| 4 - u32::from(visible[t as usize]))
+        .sum()
 }
 
 /// #428: final-hand riichi verdict from the placement a win reaches.

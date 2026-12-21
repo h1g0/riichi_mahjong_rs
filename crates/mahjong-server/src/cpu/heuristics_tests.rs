@@ -1818,8 +1818,8 @@ fn test_judge_riichi_cheap_kanchan_depends_on_turn() {
 
 #[test]
 fn test_judge_riichi_declares_early_bad_shape() {
-    // #171: an early uncontested bad shape declares. Strong no longer
-    // waits for upgrades (#172, removed in #420).
+    // #171: an early uncontested bad shape declares. Strong waits for
+    // upgrades only with Tegawari, which is off by default (#172, #420).
     let state = riichi_state(&CHEAP_KANCHAN_TENPAI, Tile::Z4);
     for level in [CpuLevel::Normal, CpuLevel::Strong] {
         let config = CpuConfig::new(level, CpuPersonality::Balanced);
@@ -3687,4 +3687,123 @@ fn test_far_behind_value_weighs_hand_value_in_discards() {
         ..attack_ctx(&state, &config)
     };
     assert_eq!(far_behind_value_bonus(&folding, &valuable), 0.0);
+}
+
+// --- Waiting for a better shape (#172, #420, off by default) ---
+
+#[test]
+fn test_good_shape_upgrade_draws_counts_real_upgrades() {
+    // #420: the hand from the issue waits on 3s; only 5s turns it into
+    // a two-sided wait (3-6s). Neighbours of complete sets do not count.
+    let hand = tiles(&[
+        Tile::M2,
+        Tile::M3,
+        Tile::M4,
+        Tile::P4,
+        Tile::P5,
+        Tile::P6,
+        Tile::P6,
+        Tile::P7,
+        Tile::P8,
+        Tile::S2,
+        Tile::S4,
+        Tile::S8,
+        Tile::S8,
+    ]);
+    let mut visible = [0u8; 34];
+    for t in &hand {
+        visible[t.get() as usize] += 1;
+    }
+    assert_eq!(good_shape_upgrade_draws(&hand, &[], &visible), 4);
+
+    // Seen copies are not live.
+    visible[Tile::S5 as usize] += 3;
+    assert_eq!(good_shape_upgrade_draws(&hand, &[], &visible), 1);
+
+    // 46s waits on 5s; 3s and 7s each make a two-sided wait.
+    let hand = tiles(&[
+        Tile::M2,
+        Tile::M3,
+        Tile::M4,
+        Tile::M5,
+        Tile::M6,
+        Tile::M7,
+        Tile::P4,
+        Tile::P5,
+        Tile::P6,
+        Tile::P9,
+        Tile::P9,
+        Tile::S4,
+        Tile::S6,
+    ]);
+    let mut visible = [0u8; 34];
+    for t in &hand {
+        visible[t.get() as usize] += 1;
+    }
+    assert_eq!(good_shape_upgrade_draws(&hand, &[], &visible), 8);
+}
+
+/// All Simples on a closed 4m wait: 3m and 5m with 6-7-8m. 2m, 6m and 9m
+/// make two-sided waits, among other draws: 16 live upgrades.
+const MANY_UPGRADES_TENPAI: [u32; 13] = [
+    Tile::M3,
+    Tile::M5,
+    Tile::M6,
+    Tile::M7,
+    Tile::M8,
+    Tile::P3,
+    Tile::P4,
+    Tile::P5,
+    Tile::S2,
+    Tile::S3,
+    Tile::S4,
+    Tile::S7,
+    Tile::S7,
+];
+
+#[test]
+fn test_tegawari_strong_waits_on_an_early_bad_shape_with_many_upgrades() {
+    // #172: with the group on, Strong waits a turn on an early bad shape
+    // that many draws improve. The group is off by default, and then the
+    // early uncontested bad shape declares (#171).
+    let mut state = riichi_state(&MANY_UPGRADES_TENPAI, Tile::Z4);
+    let visible = state.visible_tile_counts();
+    assert!(
+        good_shape_upgrade_draws(&tiles(&MANY_UPGRADES_TENPAI), &[], &visible)
+            >= TEGAWARI_MIN_UPGRADES
+    );
+    let judge = |state: &CpuGameState, level: CpuLevel, tegawari: bool| {
+        let mut config = CpuConfig::new(level, CpuPersonality::Balanced);
+        assert!(!config.uses(HeuristicGroup::Tegawari));
+        if tegawari {
+            config = config.with_group(HeuristicGroup::Tegawari);
+        }
+        judge_riichi(
+            &CallContext {
+                state,
+                config: &config,
+            },
+            None,
+        )
+    };
+
+    assert_eq!(
+        judge(&state, CpuLevel::Strong, false),
+        RiichiJudgement::Declare
+    );
+    assert_eq!(
+        judge(&state, CpuLevel::Strong, true),
+        RiichiJudgement::Damaten
+    );
+    // Strong only.
+    assert_eq!(
+        judge(&state, CpuLevel::Normal, true),
+        RiichiJudgement::Declare
+    );
+    // From turn 7 on, it declares.
+    state.all_discards[0] = vec![Tile::new(Tile::Z1); 6];
+    assert_eq!(
+        judge(&state, CpuLevel::Strong, true),
+        RiichiJudgement::Declare
+    );
 }
