@@ -159,11 +159,26 @@ cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 N
 ```
 
 The arguments are the number of game pairs, the seed, the number of threads,
-and the groups to measure (`all` switches off every heuristic). Each pair plays
-the same walls twice with the seats swapped, so the luck of the draw cancels
-out; even so, effects of a few hundredths of a placement need thousands of
-pairs. A second example counts how often each group changes a decision at all,
-which tells a heuristic that never fires from one that fires but does not help:
+and the groups to measure. Groups joined with `+` are switched off together,
+and `all` switches off every heuristic. Each pair plays the same walls twice
+with the seats swapped, so the luck of the draw cancels out; even so, effects of
+a few hundredths of a placement need thousands of pairs.
+
+A group that is switched off also stops base logic that makes the same play,
+such as the value-honour pon in `should_pon`, so the CPU without it lacks the
+play itself. Two groups can still make the same play, and then switching off
+either one alone shows little even when the play matters. Measure them together
+(`Mawashi+Keishiki`), or switch one off in both CPUs with `--base`:
+
+```sh
+cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 --base Mawashi Keishiki
+```
+
+A second example counts, for each group, the decisions it has a say in
+(`applied`) and the decisions that switching it off changes (`changed`). A
+group that never applies had no chance; one that applies often but changes
+little overlaps other logic. A difference near zero therefore does not by
+itself show that a group is useless:
 
 ```sh
 cargo run -p mahjong-server --release --example heuristic_probe -- 200 11 8

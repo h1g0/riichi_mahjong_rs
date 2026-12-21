@@ -24,7 +24,9 @@ use std::fmt;
 
 use mahjong_core::hand_info::hand_analyzer::calc_shanten_number;
 
-use crate::cpu::client::{CpuClient, CpuConfig, CpuLevel, CpuPersonality};
+use crate::cpu::client::{
+    CpuClient, CpuConfig, CpuLevel, CpuPersonality, group_bit, take_applied_groups,
+};
 use crate::cpu::heuristics::HeuristicGroup;
 use crate::protocol::{ClientAction, ServerEvent};
 use crate::round::{RoundResult, TurnPhase};
@@ -205,7 +207,8 @@ pub fn run_simulation(config: &SimulationConfig) -> Result<SimulationStats, Stri
     run_games(config, &mut ())
 }
 
-/// How often switching off each heuristic group changes a CPU decision.
+/// How often each heuristic group has a say in a CPU decision, and how
+/// often switching it off changes that decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecisionChanges {
     /// Events the CPUs answered with an action
@@ -213,6 +216,11 @@ pub struct DecisionChanges {
     /// Per group, in the order requested, how many of those actions the CPU
     /// would not have taken with the group switched off
     pub changed: Vec<u64>,
+    /// Per group, in the order requested, in how many of those decisions
+    /// the group's own condition held (#410). A group that applies often
+    /// but rarely changes anything overlaps other logic; one that never
+    /// applies had no chance.
+    pub applied: Vec<u64>,
 }
 
 /// Plays the simulation and, at every CPU decision, also asks a copy of
@@ -221,6 +229,8 @@ pub struct DecisionChanges {
 /// The game itself follows the real CPUs, so the copies never influence
 /// it: the counts say how often a group decides something, not what it is
 /// worth. A group already off in a CPU's config never changes anything.
+/// The real CPU's decision also records which groups had a say (see
+/// [`CpuConfig::applies`]).
 pub fn count_decision_changes(
     config: &SimulationConfig,
     groups: &[HeuristicGroup],
@@ -231,6 +241,7 @@ pub fn count_decision_changes(
         changes: DecisionChanges {
             decisions: 0,
             changed: vec![0; groups.len()],
+            applied: vec![0; groups.len()],
         },
     };
     run_games(config, &mut probe)?;
@@ -269,9 +280,12 @@ impl EventObserver for DecisionProbe<'_> {
             };
             self.alternatives.push(copy.handle_event(event));
         }
+        // Only the real CPU's own decision counts.
+        take_applied_groups();
     }
 
     fn after(&mut self, action: Option<&ClientAction>) {
+        let applied_groups = take_applied_groups();
         let Some(action) = action else {
             return;
         };
@@ -279,6 +293,11 @@ impl EventObserver for DecisionProbe<'_> {
         for (changed, alternative) in self.changes.changed.iter_mut().zip(&self.alternatives) {
             if alternative.as_ref() != Some(action) {
                 *changed += 1;
+            }
+        }
+        for (applied, &group) in self.changes.applied.iter_mut().zip(self.groups) {
+            if applied_groups & group_bit(group) != 0 {
+                *applied += 1;
             }
         }
     }
@@ -580,6 +599,17 @@ mod tests {
             changes.changed.iter().any(|&c| c > 0),
             "weak CPUs with heuristics should change at least one decision"
         );
+        // #410: the groups that had a say are counted too.
+        assert_eq!(changes.applied.len(), HeuristicGroup::ALL.len());
+        assert!(changes.applied.iter().all(|&a| a <= changes.decisions));
+        assert!(
+            changes
+                .applied
+                .iter()
+                .zip(&changes.changed)
+                .any(|(&applied, &changed)| applied > changed),
+            "some group should have a say without changing the decision"
+        );
         assert_eq!(
             count_decision_changes(&config, HeuristicGroup::ALL).expect("probe should complete"),
             changes,
@@ -600,6 +630,8 @@ mod tests {
             count_decision_changes(&config, HeuristicGroup::ALL).expect("probe should complete");
         assert!(changes.decisions > 0);
         assert_eq!(changes.changed, vec![0; HeuristicGroup::ALL.len()]);
+        // Nor does it have a say (#410).
+        assert_eq!(changes.applied, vec![0; HeuristicGroup::ALL.len()]);
     }
 
     #[test]
