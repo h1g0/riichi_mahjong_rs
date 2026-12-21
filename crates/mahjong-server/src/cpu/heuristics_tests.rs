@@ -3665,7 +3665,7 @@ fn test_far_behind_value_passes_on_cheap_calls_from_the_second_half() {
 fn test_far_behind_value_weighs_hand_value_in_discards() {
     // #430: the bonus scales with the value kept, only far behind and
     // only while pushing.
-    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
     let valuable = DiscardCandidate {
         estimated_value: 3.0,
         ..make_candidate(Tile::M5)
@@ -3687,4 +3687,25 @@ fn test_far_behind_value_weighs_hand_value_in_discards() {
         ..attack_ctx(&state, &config)
     };
     assert_eq!(far_behind_value_bonus(&folding, &valuable), 0.0);
+}
+
+#[test]
+fn test_far_behind_value_discards_start_at_strong() {
+    // Review of #447: only Strong estimates hand value, so at Normal the
+    // bonus had nothing to weigh. The discard part runs from Strong up.
+    let valuable = DiscardCandidate {
+        estimated_value: 3.0,
+        ..make_candidate(Tile::M5)
+    };
+    let mut state = CpuGameState::new();
+    state.my_seat_wind = Wind::South;
+    state.scores = [45000, 9000, 25000, 21000];
+    let gain = |level: CpuLevel| {
+        let default = CpuConfig::new(level, CpuPersonality::Balanced);
+        let far_behind = default.clone().with_group(HeuristicGroup::FarBehindValue);
+        discard_adjustment(&attack_ctx(&state, &far_behind), &valuable)
+            - discard_adjustment(&attack_ctx(&state, &default), &valuable)
+    };
+    assert!(gain(CpuLevel::Normal).abs() < 1e-9);
+    assert!((gain(CpuLevel::Strong) - 3.0 * FAR_BEHIND_VALUE_WEIGHT).abs() < 1e-9);
 }
