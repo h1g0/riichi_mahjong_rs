@@ -1560,14 +1560,19 @@ pub fn judge_push(ctx: &CallContext, threat_count: usize) -> PushJudgement {
             // #426: an open hand cannot win on a wait without a yaku, so
             // such waits neither widen the shape nor add value. A closed
             // hand can still add riichi.
+            // A wait with no copy left adds neither shape nor value.
             let mut count = 0u32;
             let mut han = 0u32;
             for wait in waiting_tiles(&remaining, &melds) {
+                let live = 4u32.saturating_sub(visible[wait as usize] as u32);
+                if live == 0 {
+                    continue;
+                }
                 let wait_han = estimate_ron_han(ctx.state, &remaining, &melds, wait);
                 if open && wait_han.is_none() {
                     continue;
                 }
-                count += 4u32.saturating_sub(visible[wait as usize] as u32);
+                count += live;
                 han = han.max(wait_han.unwrap_or(0));
             }
             if count > best_waits {
