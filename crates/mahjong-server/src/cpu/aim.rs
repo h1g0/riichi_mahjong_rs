@@ -386,7 +386,10 @@ fn pattern_cost(
         }
     }
     let cost = tiles_to_win(&rest, 1 - others, Shape::Live, &taken);
-    (cost != u32::MAX).then_some(missing + cost)
+    if cost == u32::MAX {
+        return None;
+    }
+    Some(missing + cost)
 }
 
 /// A block of a hand decomposition. Tiles are tile types as indices.

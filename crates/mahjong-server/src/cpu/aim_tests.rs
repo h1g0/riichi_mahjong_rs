@@ -404,6 +404,25 @@ fn test_straight_target_reserves_its_missing_tiles() {
 }
 
 #[test]
+fn test_straight_target_without_a_head_is_none() {
+    // Review of #449: 123m and 456m are called and the last 9m goes to
+    // 789m. 1p and 2p are dead and every other kind has one copy left, so
+    // no head can be made. The cost is `None`, not an overflow from adding
+    // the missing 9m to an impossible rest.
+    let melds = [chi(Tile::M1), chi(Tile::M4), pon(Tile::Z5)];
+    let hand = tiles(&[Tile::M7, Tile::M8, Tile::P1, Tile::P2]);
+    let mut visible = [3u8; 34];
+    for t in [Tile::M7, Tile::M8, Tile::P1, Tile::P2] {
+        visible[t as usize] = 4;
+    }
+    let target = TargetYaku::PureStraight(0);
+    assert_eq!(target_cost(target, &hand, &melds, &visible), None);
+    // With a 1p left, it pairs the 1p: the 9m and the 1p.
+    visible[Tile::P1 as usize] = 3;
+    assert_eq!(target_cost(target, &hand, &melds, &visible), Some(2));
+}
+
+#[test]
 fn test_outside_partial_needs_its_completing_tile() {
     // Review of #449: 23p only completes to 123p, so once every 1p is
     // gone the hand is no longer one tile from winning. Neither tile fits
