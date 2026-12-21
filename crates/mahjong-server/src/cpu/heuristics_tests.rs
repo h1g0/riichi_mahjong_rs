@@ -884,7 +884,12 @@ fn test_cheap_distant_call_detection() {
         Tile::S4,
         Tile::M7,
     ]);
-    assert!(is_cheap_distant_call(&state, &hand, &melds, false, true));
+    assert!(is_cheap_distant_call(
+        &state,
+        &hand,
+        &melds,
+        &CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+    ));
 
     // The dealer is exempt.
     let mut dealer_state = CpuGameState::new();
@@ -893,8 +898,7 @@ fn test_cheap_distant_call_detection() {
         &dealer_state,
         &hand,
         &melds,
-        false,
-        true
+        &CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
     ));
 
     // Dora counts as a value element.
@@ -905,8 +909,7 @@ fn test_cheap_distant_call_detection() {
         &dora_state,
         &hand,
         &melds,
-        false,
-        true
+        &CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
     ));
 
     // A value-honour pair counts as a value element.
@@ -926,8 +929,7 @@ fn test_cheap_distant_call_detection() {
         &state,
         &hand_with_yakuhai,
         &melds,
-        false,
-        true
+        &CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
     ));
 }
 
@@ -950,7 +952,12 @@ fn test_cheap_distant_call_requires_two_shanten() {
         Tile::M6,
         Tile::M7,
     ]);
-    assert!(!is_cheap_distant_call(&state, &hand, &melds, false, true));
+    assert!(!is_cheap_distant_call(
+        &state,
+        &hand,
+        &melds,
+        &CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+    ));
 }
 
 // --- Thirteen Orphans route (#158 #159 #160 #161) ---
@@ -1433,11 +1440,21 @@ fn test_cheap_call_allowed_when_final_round_speed_matters() {
         Tile::M7,
     ]);
     // Normally cheap-and-distant, but the final-hand margin allows it.
-    assert!(!is_cheap_distant_call(&state, &hand, &melds, false, true));
+    assert!(!is_cheap_distant_call(
+        &state,
+        &hand,
+        &melds,
+        &CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+    ));
 
     // Outside the final hand it is suppressed.
     state.round_number = 1;
-    assert!(is_cheap_distant_call(&state, &hand, &melds, false, true));
+    assert!(is_cheap_distant_call(
+        &state,
+        &hand,
+        &melds,
+        &CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+    ));
 }
 
 #[test]
@@ -1463,11 +1480,21 @@ fn test_cheap_call_suppressed_when_mangan_needed() {
         Tile::M6,
         Tile::M7,
     ]);
-    assert!(is_cheap_distant_call(&state, &hand, &melds, false, true));
+    assert!(is_cheap_distant_call(
+        &state,
+        &hand,
+        &melds,
+        &CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+    ));
 
     // With flat scores a 1-shanten call is not suppressed.
     state.round_number = 1;
-    assert!(!is_cheap_distant_call(&state, &hand, &melds, false, true));
+    assert!(!is_cheap_distant_call(
+        &state,
+        &hand,
+        &melds,
+        &CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+    ));
 }
 
 #[test]
@@ -1490,9 +1517,19 @@ fn test_cheap_call_allowed_with_large_stakes() {
         Tile::M7,
     ]);
     // Strong considers the stakes: allowed.
-    assert!(!is_cheap_distant_call(&state, &hand, &melds, true, true));
+    assert!(!is_cheap_distant_call(
+        &state,
+        &hand,
+        &melds,
+        &CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+    ));
     // Normal ignores them: still suppressed.
-    assert!(is_cheap_distant_call(&state, &hand, &melds, false, true));
+    assert!(is_cheap_distant_call(
+        &state,
+        &hand,
+        &melds,
+        &CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+    ));
 }
 
 #[test]
@@ -2443,9 +2480,19 @@ fn test_extracted_north_is_a_value_element_for_calls() {
         Tile::S4,
         Tile::M7,
     ]);
-    assert!(is_cheap_distant_call(&state, &hand, &melds, false, true));
+    assert!(is_cheap_distant_call(
+        &state,
+        &hand,
+        &melds,
+        &CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+    ));
     state.pei_counts[1] = 1;
-    assert!(!is_cheap_distant_call(&state, &hand, &melds, false, true));
+    assert!(!is_cheap_distant_call(
+        &state,
+        &hand,
+        &melds,
+        &CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+    ));
 }
 
 // --- Push/fold refinements (#415, #426, #427, #431) ---

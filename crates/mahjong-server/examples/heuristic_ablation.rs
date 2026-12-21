@@ -2,14 +2,20 @@
 //!
 //! Usage:
 //! ```sh
-//! cargo run -p mahjong-server --release --example heuristic_ablation -- <pairs> <seed> <threads> <group>...
+//! cargo run -p mahjong-server --release --example heuristic_ablation -- <pairs> <seed> <threads> [--base <groups>] <groups>...
 //! ```
 //!
-//! `<group>` is a `HeuristicGroup` variant name such as `NoYakuCall`, `all`
-//! for every heuristic off, or `aa` for a control run with two identical
-//! CPUs. For each group, the full Strong/Balanced CPU (F) plays CPUs missing
-//! that group (X). Every pair of games uses the same walls twice, seated
-//! [F, X, F, X] and then [X, F, X, F], so luck of the draw cancels out.
+//! `<groups>` is a `HeuristicGroup` variant name such as `NoYakuCall`,
+//! several joined with `+` (`Mawashi+Keishiki`) to switch them off
+//! together, `all` for every heuristic off, or `aa` for a control run with
+//! two identical CPUs. For each, the full Strong/Balanced CPU (F) plays CPUs
+//! missing those groups (X). Every pair of games uses the same walls twice,
+//! seated [F, X, F, X] and then [X, F, X, F], so luck of the draw cancels
+//! out.
+//!
+//! `--base` switches groups off in both CPUs. Where two groups make the same
+//! play, switching off one alone shows little; `--base Mawashi Keishiki`
+//! measures Keishiki on a CPU that lacks Mawashi (#410).
 //!
 //! One tab-separated line is printed per group. `d_rank` is X's average
 //! placement minus F's, positive when the group helps; `d_score` is X's
@@ -26,8 +32,8 @@ use mahjong_server::cpu::heuristics::HeuristicGroup;
 use mahjong_server::simulation::{CpuStats, SimulationConfig, SimulationStats, run_simulation};
 use mahjong_server::table::GameSettings;
 
-const USAGE: &str = "usage: heuristic_ablation <pairs> <seed> <threads> <group>...\n\
-groups: aa, all, or one of the HeuristicGroup names";
+const USAGE: &str = "usage: heuristic_ablation <pairs> <seed> <threads> [--base <groups>] <groups>...\n\
+groups: aa, all, or HeuristicGroup names joined with +";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -44,15 +50,31 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
-    let full = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let mut full = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let mut names = &args[3..];
+    let mut base = None;
+    if names.first().is_some_and(|a| a == "--base") {
+        let Some(groups) = names.get(1).and_then(|spec| parse_groups(spec)) else {
+            eprintln!("unknown base groups\n{USAGE}");
+            return ExitCode::from(2);
+        };
+        full = without_groups(full, &groups);
+        base = Some(&names[1]);
+        names = &names[2..];
+    }
+    if names.is_empty() {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    }
     let mut ablated = Vec::new();
-    for name in &args[3..] {
+    for name in names {
         let Some(config) = ablated_config(&full, name) else {
             eprintln!("unknown group: {name}\n{USAGE}");
             return ExitCode::from(2);
         };
         ablated.push((name, config));
     }
+    let base = base.map(|b| format!("\tbase={b}")).unwrap_or_default();
 
     let settings = GameSettings::default();
     let mut out = std::io::stdout().lock();
@@ -62,7 +84,7 @@ fn main() -> ExitCode {
         let summary = summarize(&results);
         writeln!(
             out,
-            "{name}\tpairs={}\tfail={failures}\tsecs={:.0}\t{summary}",
+            "{name}{base}\tpairs={}\tfail={failures}\tsecs={:.0}\t{summary}",
             results.len(),
             start.elapsed().as_secs_f64()
         )
@@ -77,11 +99,27 @@ fn ablated_config(full: &CpuConfig, name: &str) -> Option<CpuConfig> {
     match name {
         "aa" => Some(full.clone()),
         "all" => Some(full.clone().without_heuristics()),
-        _ => HeuristicGroup::ALL
-            .iter()
-            .find(|group| format!("{group:?}") == name)
-            .map(|&group| full.clone().without_group(group)),
+        _ => parse_groups(name).map(|groups| without_groups(full.clone(), &groups)),
     }
+}
+
+/// The groups named in `spec`, joined with `+`, or `None` if any name is
+/// unknown.
+fn parse_groups(spec: &str) -> Option<Vec<HeuristicGroup>> {
+    spec.split('+')
+        .map(|name| {
+            HeuristicGroup::ALL
+                .iter()
+                .copied()
+                .find(|group| format!("{group:?}") == name)
+        })
+        .collect()
+}
+
+fn without_groups(config: CpuConfig, groups: &[HeuristicGroup]) -> CpuConfig {
+    groups
+        .iter()
+        .fold(config, |config, &group| config.without_group(group))
 }
 
 /// SplitMix64, spreading consecutive pair numbers over unrelated walls.

@@ -2441,3 +2441,98 @@ fn test_calls_for_a_formal_tenpai_late() {
         );
     }
 }
+
+// --- Measurement tools (#410) ---
+
+/// White pair, two steps from tenpai; a White pon leaves one step.
+const WHITE_PAIR_TWO_STEPS: [u32; 13] = [
+    Tile::M1,
+    Tile::M2,
+    Tile::M3,
+    Tile::P4,
+    Tile::P5,
+    Tile::P7,
+    Tile::P8,
+    Tile::S2,
+    Tile::S3,
+    Tile::S6,
+    Tile::S6,
+    Tile::Z5,
+    Tile::Z5,
+];
+
+#[test]
+fn test_switched_off_yakuhai_pon_makes_no_value_honour_pon() {
+    // #410: the base rule in should_pon took every value-honour pon, so a
+    // CPU without YakuhaiPon still made them and the ablation showed
+    // nothing.
+    let pon = |config: CpuConfig| {
+        let mut client = CpuClient::new(config);
+        client.state.my_seat_wind = Wind::South;
+        client.state.remaining_tiles = 50;
+        client.state.my_hand = types(&WHITE_PAIR_TWO_STEPS);
+        client.state.pending_call_tile = Some(Tile::new(Tile::Z5));
+        client.should_pon()
+    };
+    let full = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+
+    take_applied_groups();
+    assert!(pon(full.clone()));
+    assert_ne!(
+        take_applied_groups() & group_bit(HeuristicGroup::YakuhaiPon),
+        0,
+        "the pon is YakuhaiPon's say"
+    );
+    assert!(!pon(full.clone().without_group(HeuristicGroup::YakuhaiPon)));
+    // Without heuristics, the base rule pons as it always did.
+    assert!(pon(full.without_heuristics()));
+}
+
+#[test]
+fn test_switched_off_endgame_fold_stops_the_base_fold() {
+    // #410: with fewer than 15 tiles left, a hand two steps from tenpai
+    // folded through the base rule even with EndgameFold switched off.
+    let attacks = |config: CpuConfig, remaining_tiles: usize| {
+        let mut client = CpuClient::new(config);
+        client.state.my_seat_wind = Wind::South;
+        client.state.remaining_tiles = remaining_tiles;
+        client.state.my_hand = types(&WHITE_PAIR_TWO_STEPS);
+        client.should_attack()
+    };
+    let full = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let without = full.clone().without_group(HeuristicGroup::EndgameFold);
+
+    for remaining_tiles in [12, 14] {
+        assert!(!attacks(full.clone(), remaining_tiles));
+        assert!(attacks(without.clone(), remaining_tiles));
+    }
+    assert!(attacks(full.clone(), 15));
+    // Without heuristics, the base rule folds as it always did.
+    assert!(!attacks(full.without_heuristics(), 14));
+}
+
+#[test]
+fn test_applies_records_only_groups_that_are_on() {
+    // #410: heuristic_probe counts the decisions each group had a say in.
+    let full = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let without = full.clone().without_group(HeuristicGroup::Mawashi);
+    take_applied_groups();
+
+    assert!(full.applies(HeuristicGroup::Mawashi));
+    assert!(without.allows_base_play(HeuristicGroup::EndgameFold));
+    assert!(!without.applies(HeuristicGroup::Mawashi));
+    assert!(!without.allows_base_play(HeuristicGroup::Mawashi));
+    // Without heuristics, the base logic stays, even for a group that is
+    // switched off.
+    assert!(
+        without
+            .clone()
+            .without_heuristics()
+            .allows_base_play(HeuristicGroup::Mawashi)
+    );
+    assert_eq!(
+        take_applied_groups(),
+        group_bit(HeuristicGroup::Mawashi) | group_bit(HeuristicGroup::EndgameFold)
+    );
+    assert_eq!(take_applied_groups(), 0);
+}
