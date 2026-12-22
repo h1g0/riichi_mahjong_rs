@@ -149,7 +149,7 @@ impl Table {
         self.dealer = rand::rng().random_range(0..self.player_count());
     }
 
-    /// Total number of hands in the game
+    /// Number of scheduled hands in the game, without any extension
     /// (4/8 four-player, 3/6 three-player).
     fn total_rounds(&self) -> usize {
         self.settings.length.wind_count() * self.player_count()
@@ -187,7 +187,7 @@ impl Table {
                     self.honba,
                     self.riichi_sticks,
                     self.round_number,
-                    self.maximum_rounds(),
+                    self.total_rounds(),
                     self.settings.rules.clone(),
                 )
             }
@@ -198,7 +198,7 @@ impl Table {
                 self.honba,
                 self.riichi_sticks,
                 self.round_number,
-                self.maximum_rounds(),
+                self.total_rounds(),
                 self.settings.rules.clone(),
             ),
         };
@@ -1406,6 +1406,45 @@ mod tests {
         table.finish_round();
 
         assert!(table.is_game_over);
+    }
+
+    #[test]
+    fn test_cpu_finds_the_final_hand_with_and_without_extension() {
+        // #413: total_rounds used to include the extension, which moved the
+        // final hand and the second half.
+        for (length, winds) in [(GameLength::EastOnly, 1), (GameLength::Hanchan, 2)] {
+            for three_player in [false, true] {
+                for round_extension in [false, true] {
+                    let mut table = Table::new(GameSettings::with_rules(
+                        length,
+                        Settings {
+                            three_player,
+                            round_extension,
+                            ..Settings::new()
+                        },
+                    ));
+                    let players = if three_player { 3 } else { 4 };
+                    let scheduled = winds * players;
+
+                    for hand in 0..scheduled + players {
+                        table.round_number = hand;
+                        table.start_round();
+                        let mut state = crate::cpu::state::CpuGameState::new();
+                        for (_, event) in table.current_round_mut().unwrap().drain_events() {
+                            if matches!(event, ServerEvent::GameStarted { .. }) {
+                                state.update(&event);
+                            }
+                        }
+
+                        let case = format!(
+                            "{scheduled} hands, extension {round_extension}, hand index {hand}"
+                        );
+                        assert_eq!(state.is_final_round(), hand + 1 >= scheduled, "{case}");
+                        assert_eq!(state.is_second_half(), hand >= scheduled / 2, "{case}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

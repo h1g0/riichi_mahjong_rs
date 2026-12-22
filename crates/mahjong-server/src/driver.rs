@@ -77,7 +77,7 @@ impl GameDriver {
     pub fn set_cpu(&mut self, seat: usize, config: CpuConfig) {
         if seat < 4 {
             self.cpus[seat] = Some(CpuSeat {
-                client: CpuClient::new_with_rules(config, &self.table.settings.rules),
+                client: CpuClient::new_with_rules(config, &self.table.settings.rules, seat),
                 controlled: true,
                 mirror: false,
             });
@@ -94,7 +94,7 @@ impl GameDriver {
     pub fn set_shadow_cpu(&mut self, seat: usize, config: CpuConfig) {
         if seat < 4 {
             self.cpus[seat] = Some(CpuSeat {
-                client: CpuClient::new_with_rules(config, &self.table.settings.rules),
+                client: CpuClient::new_with_rules(config, &self.table.settings.rules, seat),
                 controlled: false,
                 mirror: true,
             });
@@ -657,6 +657,44 @@ mod tests {
         let mut driver = driver_with_three_cpus();
         driver.start_game_with_seed(42);
         assert_eq!(driver.table().dealer, 0);
+    }
+
+    /// Every CPU must track its own score through whole games that start
+    /// from each possible dealer (#412).
+    #[test]
+    fn test_cpus_track_their_own_scores_from_any_starting_dealer() {
+        for three_player in [false, true] {
+            let mut settings = GameSettings::default();
+            settings.rules.three_player = three_player;
+            let players = settings.rules.player_count();
+            let mut dealers = std::collections::HashSet::new();
+            for first_dealer in 0..players {
+                let mut driver = GameDriver::new(settings.clone());
+                for seat in 0..players {
+                    driver.set_cpu(seat, default_cpu_configs()[0].clone());
+                }
+                driver.table_mut().dealer = first_dealer;
+                driver.start_game_with_seed(7 + first_dealer as u64);
+
+                while !driver.is_game_over() {
+                    let dealer = driver.table().dealer;
+                    dealers.insert(dealer);
+                    driver.run_until_blocked();
+                    assert!(driver.is_round_over(), "hand did not finish");
+                    let scores = driver.table().current_round().unwrap().get_scores();
+                    for (seat, &score) in scores.iter().enumerate().take(players) {
+                        let state = &driver.cpus[seat].as_ref().unwrap().client.state;
+                        assert_eq!(
+                            state.my_score(),
+                            score,
+                            "seat {seat}, first dealer {first_dealer}, dealer {dealer}"
+                        );
+                    }
+                    driver.next_round();
+                }
+            }
+            assert_eq!(dealers.len(), players, "some seat never dealt");
+        }
     }
 
     /// Plays a whole game with every seat driven by a CPU and returns the

@@ -48,9 +48,9 @@ use crate::yaku::score_item_from_name;
 /// Live tiles left once the dead wall is set aside and the hands are dealt.
 const LIVE_WALL_AT_DEAL: usize = 70;
 
-/// Hands in a full game. mjai does not say how long the match is, so this is
+/// Winds in a full game. mjai does not say how long the match is, so this is
 /// assumed rather than known; it only affects `total_rounds` on `GameStarted`.
-const ASSUMED_TOTAL_ROUNDS: usize = 8;
+const ASSUMED_WIND_COUNT: usize = 2;
 
 /// Rebuilds one seat's `ServerEvent` stream from mjai events.
 pub struct MjaiDecoder {
@@ -507,7 +507,7 @@ impl MjaiDecoder {
             round_wind: self.round_wind,
             dora_indicators: self.dora_indicators.clone(),
             round_number: self.round_number,
-            total_rounds: ASSUMED_TOTAL_ROUNDS,
+            total_rounds: ASSUMED_WIND_COUNT * self.player_count,
             honba: self.honba,
             riichi_sticks: self.riichi_sticks,
             three_player: self.player_count == 3,

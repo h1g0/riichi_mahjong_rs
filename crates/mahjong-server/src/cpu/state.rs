@@ -16,6 +16,11 @@ pub struct CpuGameState {
     pub my_hand: Vec<Tile>,
     /// The drawn tile
     pub my_drawn: Option<Tile>,
+    /// Own seat number, fixed for the whole game.
+    ///
+    /// Events address players by wind but list scores by seat, so this is
+    /// what ties the two together.
+    pub my_seat: usize,
     /// Own seat wind
     pub my_seat_wind: Wind,
     /// Whether we have declared riichi
@@ -30,7 +35,8 @@ pub struct CpuGameState {
     pub is_furiten: bool,
 
     // --- Public info for all players ---
-    /// Scores
+    /// Scores per player, indexed by wind (East = 0, ...) like every other
+    /// per-player array here. Events carry them in seat order.
     pub scores: [i32; 4],
     /// Discards per player, indexed by wind (East = 0, ...)
     pub all_discards: [Vec<Tile>; 4],
@@ -48,7 +54,7 @@ pub struct CpuGameState {
     pub remaining_tiles: usize,
     /// Hand number (East 1 = 0, East 2 = 1, ...)
     pub round_number: usize,
-    /// Hands in the whole game (0 = unknown)
+    /// Scheduled hands in the game, without any extension (0 = unknown)
     pub total_rounds: usize,
     /// Continuance counter (honba)
     pub honba: usize,
@@ -90,6 +96,7 @@ impl CpuGameState {
         CpuGameState {
             my_hand: Vec::new(),
             my_drawn: None,
+            my_seat: 0,
             my_seat_wind: Wind::East,
             is_riichi: false,
             can_tsumo: false,
@@ -134,6 +141,24 @@ impl CpuGameState {
         }
     }
 
+    /// Reorders an event's seat-ordered scores by wind.
+    ///
+    /// The dealer's seat comes from our own seat and wind: the starting
+    /// dealer is random, so the hand number alone does not tell (#412).
+    fn scores_by_wind(&self, by_seat: &[i32; 4]) -> [i32; 4] {
+        let players = self.player_count();
+        let my_wind = Self::wind_to_index(self.my_seat_wind);
+        let dealer_seat = (self.my_seat + players - my_wind) % players;
+        std::array::from_fn(|wind| {
+            if wind < players {
+                by_seat[(dealer_seat + wind) % players]
+            } else {
+                // The dummy seat of a three-player game.
+                by_seat[wind]
+            }
+        })
+    }
+
     /// Applies a ServerEvent to the state.
     pub fn update(&mut self, event: &ServerEvent) {
         match event {
@@ -159,7 +184,6 @@ impl CpuGameState {
                 self.can_tsumo = false;
                 self.can_riichi = false;
                 self.is_furiten = false;
-                self.scores = *scores;
                 self.all_discards = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
                 self.called_discards.clear();
                 self.player_riichi = [false; 4];
@@ -167,6 +191,7 @@ impl CpuGameState {
                 self.dora_indicators = dora_indicators.clone();
                 self.round_wind = *round_wind;
                 self.three_player = *three_player;
+                self.scores = self.scores_by_wind(scores);
                 self.nuki_dora = *nuki_dora;
                 self.pei_counts = [0; 4];
                 // Four-player: 136 - 14 dead wall - 4 x 13 dealt = 70.
@@ -307,7 +332,7 @@ impl CpuGameState {
             } => {
                 let idx = Self::wind_to_index(*player);
                 self.player_riichi[idx] = true;
-                self.scores = *scores;
+                self.scores = self.scores_by_wind(scores);
                 self.riichi_sticks = *riichi_sticks;
                 if *player == self.my_seat_wind {
                     self.is_riichi = true;
@@ -345,15 +370,15 @@ impl CpuGameState {
             }
 
             ServerEvent::RoundWon { scores, .. } => {
-                self.scores = *scores;
+                self.scores = self.scores_by_wind(scores);
             }
 
             ServerEvent::RoundNagashiMangan { scores, .. } => {
-                self.scores = *scores;
+                self.scores = self.scores_by_wind(scores);
             }
 
             ServerEvent::RoundDraw { scores, .. } => {
-                self.scores = *scores;
+                self.scores = self.scores_by_wind(scores);
             }
 
             ServerEvent::NineTerminalsAvailable => {
@@ -374,7 +399,8 @@ impl CpuGameState {
         &self.all_discards[Self::wind_to_index(self.my_seat_wind)]
     }
 
-    /// Whether this is the final hand; false when total_rounds is unknown.
+    /// Whether this is the final scheduled hand or an extension hand, any
+    /// of which can end the game; false when total_rounds is unknown.
     pub fn is_final_round(&self) -> bool {
         self.total_rounds > 0 && self.round_number + 1 >= self.total_rounds
     }
@@ -388,16 +414,33 @@ impl CpuGameState {
         self.scores[Self::wind_to_index(self.my_seat_wind)]
     }
 
+    /// Scores of the seats in play. Excludes the dummy seat of a
+    /// three-player game, whose zero would always be last place (#421).
+    fn active_scores(&self) -> &[i32] {
+        &self.scores[..self.player_count()]
+    }
+
     /// Whether we are in (possibly shared) first place.
     pub fn is_top(&self) -> bool {
+        self.gap_to_leader() == 0
+    }
+
+    /// Whether we are in (possibly shared) last place.
+    pub fn is_last(&self) -> bool {
         let my = self.my_score();
-        self.scores.iter().all(|&s| s <= my)
+        self.active_scores().iter().all(|&s| s >= my)
+    }
+
+    /// Points behind first place; zero when leading.
+    pub fn gap_to_leader(&self) -> i32 {
+        let my = self.my_score();
+        self.active_scores().iter().copied().fold(my, i32::max) - my
     }
 
     /// Minimum points needed to climb one place; None when leading.
     pub fn gap_to_next_rank(&self) -> Option<i32> {
         let my = self.my_score();
-        self.scores
+        self.active_scores()
             .iter()
             .filter(|&&s| s > my)
             .map(|&s| s - my)
@@ -817,11 +860,12 @@ mod tests {
     #[test]
     fn test_other_player_riichi_does_not_mark_self_riichi() {
         let mut state = CpuGameState::new();
+        // Seat 0 as North puts the dealer in seat 1 and South in seat 2.
         state.my_seat_wind = Wind::North;
 
         state.update(&ServerEvent::PlayerRiichi {
             player: Wind::South,
-            scores: [25000, 24000, 25000, 25000],
+            scores: [25000, 25000, 24000, 25000],
             riichi_sticks: 1,
         });
 
@@ -1004,10 +1048,153 @@ mod tests {
         state.round_number = 3;
         assert!(state.is_final_round());
 
+        // Any extension hand can end the game (#413).
+        state.round_number = 4;
+        assert!(state.is_final_round());
+        assert!(state.is_second_half());
+
         // Unknown total_rounds must never report final/second half.
         state.total_rounds = 0;
         assert!(!state.is_final_round());
         assert!(!state.is_second_half());
+    }
+
+    /// Distinct scores in seat order, so a mix-up cannot go unnoticed.
+    const SCORES_BY_SEAT: [i32; 4] = [40000, 10000, 27000, 23000];
+    const SANMA_SCORES_BY_SEAT: [i32; 4] = [52000, 20000, 33000, 0];
+
+    /// State of the player in `seat` once a hand dealt by `dealer` started.
+    fn started_state(seat: usize, dealer: usize, three_player: bool) -> CpuGameState {
+        let players = if three_player { 3 } else { 4 };
+        let mut state = CpuGameState::new();
+        state.my_seat = seat;
+        state.update(&ServerEvent::GameStarted {
+            seat_wind: Wind::from_index((seat + players - dealer) % players),
+            hand: Vec::new(),
+            scores: if three_player {
+                SANMA_SCORES_BY_SEAT
+            } else {
+                SCORES_BY_SEAT
+            },
+            round_wind: Wind::East,
+            dora_indicators: Vec::new(),
+            // Deliberately unrelated to the dealer's seat: the starting
+            // dealer is random.
+            round_number: 0,
+            total_rounds: players,
+            honba: 0,
+            riichi_sticks: 0,
+            three_player,
+            nuki_dora: false,
+        });
+        state
+    }
+
+    #[test]
+    fn test_game_started_reads_own_score_from_every_seat() {
+        // #412: scores arrive in seat order but were read by wind, which
+        // only agrees while seat 0 deals.
+        for three_player in [false, true] {
+            let (players, scores) = if three_player {
+                (3, SANMA_SCORES_BY_SEAT)
+            } else {
+                (4, SCORES_BY_SEAT)
+            };
+            for dealer in 0..players {
+                for seat in 0..players {
+                    let state = started_state(seat, dealer, three_player);
+                    let case = format!("seat {seat}, dealer {dealer}, sanma {three_player}");
+
+                    assert_eq!(state.my_score(), scores[seat], "{case}");
+                    assert_eq!(state.is_top(), seat == 0, "{case}");
+                    assert_eq!(state.is_last(), seat == 1, "{case}");
+                    for (other, &score) in scores.iter().enumerate().take(players) {
+                        let wind = (other + players - dealer) % players;
+                        assert_eq!(state.scores[wind], score, "{case}, player {other}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_score_updates_keep_seat_order_apart_from_wind_order() {
+        // #412: the same mix-up applied to every later event with scores.
+        let dealer = 2;
+        let by_wind = [27000, 23000, 40000, 10000];
+        let events = [
+            ServerEvent::PlayerRiichi {
+                player: Wind::South,
+                scores: SCORES_BY_SEAT,
+                riichi_sticks: 1,
+            },
+            ServerEvent::RoundWon {
+                winner: Wind::East,
+                loser: None,
+                winning_tile: Tile::new(Tile::M1),
+                scores: SCORES_BY_SEAT,
+                yaku_list: Vec::new(),
+                han: 1,
+                fu: 30,
+                score_points: 1000,
+                rank: ScoreRank::Normal,
+                has_opened: false,
+                uradora_indicators: Vec::new(),
+                riichi_sticks: 0,
+                honba: 0,
+                honba_points: 0,
+                player_hands: Vec::new(),
+            },
+            ServerEvent::RoundDraw {
+                scores: SCORES_BY_SEAT,
+                reason: DrawReason::Exhaustive,
+                tenpai: Vec::new(),
+                riichi_sticks: 0,
+                player_hands: Vec::new(),
+                declarer: None,
+            },
+            ServerEvent::RoundNagashiMangan {
+                winners: Vec::new(),
+                scores: SCORES_BY_SEAT,
+                riichi_sticks: 0,
+                player_hands: Vec::new(),
+            },
+        ];
+        for event in events {
+            for seat in 0..4 {
+                let mut state = started_state(seat, dealer, false);
+                state.scores = [0; 4];
+                state.update(&event);
+                assert_eq!(state.scores, by_wind, "seat {seat}, {event:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_sanma_ranks_ignore_the_dummy_seat() {
+        // #421: the unused fourth score is zero and was always last place.
+        let mut state = CpuGameState::new();
+        state.three_player = true;
+        state.my_seat_wind = Wind::South;
+
+        state.scores = [45000, 33000, 37000, 0];
+        assert!(state.is_last());
+        assert!(!state.is_top());
+        assert_eq!(state.gap_to_next_rank(), Some(4000));
+        assert_eq!(state.gap_to_leader(), 12000);
+
+        state.scores = [45000, 37000, 33000, 0];
+        assert!(!state.is_last());
+        assert!(!state.is_top());
+
+        state.scores = [33000, 45000, 37000, 0];
+        assert!(state.is_top());
+        assert_eq!(state.gap_to_next_rank(), None);
+        assert_eq!(state.gap_to_leader(), 0);
+
+        // Everyone below zero still leaves a leader.
+        state.scores = [-2000, -1000, -3000, 0];
+        assert!(state.is_top());
     }
 
     #[test]

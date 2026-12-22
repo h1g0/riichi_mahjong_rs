@@ -166,14 +166,19 @@ pub struct CpuClient {
 }
 
 impl CpuClient {
+    /// Creates a CPU in seat 0 under the default rules.
     pub fn new(config: CpuConfig) -> Self {
-        Self::new_with_rules(config, &Settings::new())
+        Self::new_with_rules(config, &Settings::new(), 0)
     }
 
-    /// Creates a CPU with immutable table rules that are not repeated in
-    /// every gameplay event.
-    pub fn new_with_rules(config: CpuConfig, rules: &Settings) -> Self {
+    /// Creates a CPU with what it must know about the table that gameplay
+    /// events do not repeat: the immutable rules and its own seat number.
+    ///
+    /// A wrong `seat` makes the CPU read another player's score as its own
+    /// (#412), since events list scores by seat.
+    pub fn new_with_rules(config: CpuConfig, rules: &Settings, seat: usize) -> Self {
         let mut state = CpuGameState::new();
+        state.my_seat = seat;
         state.three_player = rules.three_player;
         state.nuki_dora = rules.three_player && rules.nuki_dora;
         state.opened_all_inside = rules.opened_all_inside;
