@@ -2224,9 +2224,15 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
         .any(|(i, &r)| i != my_idx && r);
 
     // #453: after an opponent's riichi, a chasing-riichi style alone
-    // decides.
+    // decides. A wait with every copy in sight cannot be won on, so only
+    // the live ones need to reach mangan.
     if opponent_riichi && let Some(style) = ctx.config.chase_riichi {
-        let mangan = || mangan_with_riichi(ctx.state, &remaining, &melds, &waits);
+        let live_waits: Vec<TileType> = waits
+            .iter()
+            .copied()
+            .filter(|&wait| visible[wait as usize] < 4)
+            .collect();
+        let mangan = || mangan_with_riichi(ctx.state, &remaining, &melds, &live_waits);
         return chase_riichi(ctx.state, style, wait_count >= 6, mangan);
     }
 
@@ -2344,17 +2350,19 @@ fn ron_base_points(state: &CpuGameState, ron: &RonEstimate, han: u32) -> u32 {
     calculate_base_points(han, ron.fu, rank)
 }
 
-/// Whether, with riichi, a ron on every wait is mangan or better.
+/// Whether, with riichi, a ron on every wait in `waits` is mangan or
+/// better; false with no wait.
 fn mangan_with_riichi(
     state: &CpuGameState,
     remaining: &[Tile],
     melds: &[Meld],
     waits: &[TileType],
 ) -> bool {
-    waits.iter().all(|&wait| {
-        estimate_ron(state, remaining, melds, wait, true)
-            .is_some_and(|ron| ron_base_points(state, &ron, ron.han) >= MANGAN_BASE_POINTS)
-    })
+    !waits.is_empty()
+        && waits.iter().all(|&wait| {
+            estimate_ron(state, remaining, melds, wait, true)
+                .is_some_and(|ron| ron_base_points(state, &ron, ron.han) >= MANGAN_BASE_POINTS)
+        })
 }
 
 /// The chasing-riichi verdict of `style` for a closed tenpai with a yaku.
@@ -2504,8 +2512,9 @@ pub(crate) fn estimate_ron_han(
 }
 
 /// Estimated points of a hypothetical ron win, with or without a riichi
-/// declaration; `None` when the hand cannot ron (#428). Honba and riichi
-/// sticks are not included; ura dora and ippatsu are excluded.
+/// declared now (see [`estimate_ron`]); `None` when the hand cannot ron
+/// (#428). Honba and riichi sticks are not included; ura dora and ippatsu
+/// are excluded.
 pub(crate) fn estimate_ron_points(
     state: &CpuGameState,
     remaining: &[Tile],
@@ -2542,6 +2551,8 @@ struct RonEstimate {
     yakuman_ron: Option<u32>,
 }
 
+/// A hypothetical ron on `wait`. With `riichi`, the riichi is declared
+/// now, so on our first uninterrupted turn it is a double riichi (#453).
 fn estimate_ron(
     state: &CpuGameState,
     remaining: &[Tile],
@@ -2559,6 +2570,7 @@ fn estimate_ron(
     let mut status = Status::new();
     status.is_self_drawn = false;
     status.has_claimed_riichi = riichi;
+    status.is_double_riichi = riichi && state.riichi_would_be_double();
     status.seat_wind = state.my_seat_wind;
     status.round_wind = state.round_wind;
     status.has_claimed_open = melds.iter().any(|m| m.from != MeldFrom::Myself);

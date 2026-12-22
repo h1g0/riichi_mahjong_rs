@@ -4270,10 +4270,12 @@ fn chase_judgement(state: &CpuGameState, style: ChaseRiichiStyle) -> RiichiJudge
     )
 }
 
-/// `hand` with `drawn` to discard, after South's riichi.
+/// `hand` with `drawn` to discard, after South's riichi, past our first
+/// discard so that riichi is not a double riichi.
 fn chase_state(hand: &[u32], drawn: u32) -> CpuGameState {
     let mut state = riichi_state(hand, drawn);
     state.player_riichi[1] = true;
+    state.all_discards[0] = tiles(&[Tile::Z1]);
     state
 }
 
@@ -4359,6 +4361,77 @@ fn test_chase_riichi_waits_for_an_opponent_riichi() {
         None,
     );
     for style in [ChaseRiichiStyle::Always, ChaseRiichiStyle::Damaten] {
+        assert_eq!(chase_judgement(&state, style), expected, "{style:?}");
+    }
+}
+
+#[test]
+fn test_chase_riichi_mangan_counts_a_double_riichi() {
+    // Review of #455: South's first draw after East's riichi. Tanyao, one
+    // dora and riichi on the closed 7m wait is 3 han 40 fu; a double
+    // riichi makes it 4 han, a mangan.
+    let mut state = riichi_state(&CHEAP_KANCHAN_TENPAI, Tile::Z3);
+    state.my_seat_wind = Wind::South;
+    state.player_riichi[0] = true;
+    state.all_discards[0] = tiles(&[Tile::Z1]);
+    state.dora_indicators = tiles(&[Tile::M1]);
+    assert!(state.riichi_would_be_double());
+    for style in [
+        ChaseRiichiStyle::Mangan,
+        ChaseRiichiStyle::GoodShapeOrMangan,
+    ] {
+        assert_eq!(
+            chase_judgement(&state, style),
+            RiichiJudgement::Declare,
+            "{style:?}"
+        );
+    }
+
+    // Past our first discard, or after a call, riichi is one han.
+    let mut later = state.clone();
+    later.all_discards[1] = tiles(&[Tile::Z2]);
+    let mut called = state.clone();
+    called.player_melds[2] = vec![pon_meld(Tile::Z5)];
+    for state in [later, called] {
+        assert!(!state.riichi_would_be_double());
+        assert_eq!(
+            chase_judgement(&state, ChaseRiichiStyle::Mangan),
+            RiichiJudgement::Damaten
+        );
+    }
+}
+
+#[test]
+fn test_chase_riichi_mangan_skips_a_wait_held_four_times() {
+    // Review of #455: 1111234m 123p 123s waits on 1m and 4m, but all four
+    // 1m are in the hand. On 4m, riichi, the mixed triple sequence and
+    // the 2p dora make 4 han 40 fu, a mangan.
+    let hand = [
+        Tile::M1,
+        Tile::M1,
+        Tile::M1,
+        Tile::M1,
+        Tile::M2,
+        Tile::M3,
+        Tile::M4,
+        Tile::P1,
+        Tile::P2,
+        Tile::P3,
+        Tile::S1,
+        Tile::S2,
+        Tile::S3,
+    ];
+    let mut state = chase_state(&hand, Tile::Z3);
+    state.dora_indicators = tiles(&[Tile::P1]);
+    for (style, expected) in [
+        (ChaseRiichiStyle::Mangan, RiichiJudgement::Declare),
+        (
+            ChaseRiichiStyle::GoodShapeOrMangan,
+            RiichiJudgement::Declare,
+        ),
+        // Three live 4m are not a good shape.
+        (ChaseRiichiStyle::GoodShape, RiichiJudgement::Damaten),
+    ] {
         assert_eq!(chase_judgement(&state, style), expected, "{style:?}");
     }
 }

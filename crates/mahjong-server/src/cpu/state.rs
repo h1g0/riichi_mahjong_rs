@@ -468,6 +468,12 @@ impl CpuGameState {
         self.remaining_tiles >= self.player_count()
     }
 
+    /// Whether a riichi declared now would be a double riichi: our first
+    /// discard, with no call or quad by anyone before it (#453).
+    pub fn riichi_would_be_double(&self) -> bool {
+        self.my_discards().is_empty() && self.player_melds.iter().all(Vec::is_empty)
+    }
+
     /// Points by which we lead the best other player; zero or negative
     /// when not leading alone.
     pub fn lead_over_next(&self) -> i32 {
