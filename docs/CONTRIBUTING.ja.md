@@ -174,6 +174,17 @@ cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 N
 cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 --base Mawashi Keishiki
 ```
 
+グループ名の代わりに `calls=<鳴き方>` を書くと、性格のほかの値はそのままで、
+鳴き方だけを変えられます。`closed` は一切鳴かず、`value` は役牌のポンだけをし、
+`closer` は向聴数が下がる鳴きをすべてし、`wider` は向聴数が同じでも受け入れが
+広がる鳴きもします。`NoYakuCall` などの鳴きの制限は、どの鳴き方でもそのまま
+使います。2 つの鳴き方を対戦させるには、一方を `--base` で両方の CPU に指定し、
+ほかを測る対象として書きます。
+
+```sh
+cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 --base calls=closer calls=closed calls=value calls=wider
+```
+
 もう 1 つの example は、グループごとに、判断に関わった回数（`applied`）と、
 外すと判断が変わる回数（`changed`）を数えます。一度も関わらないグループは出番が
 なく、よく関わるのに判断をあまり変えないグループはほかのロジックと重なっています。

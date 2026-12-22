@@ -2612,3 +2612,94 @@ fn test_cheap_one_shanten_does_not_throw_a_live_tile_into_riichi() {
         assert_ne!(thrown_tile(&action, Tile::P5), Some(Tile::P5), "{level:?}");
     }
 }
+
+// --- Call styles (#403) ---
+
+fn offered(config: CpuConfig, hand: &[u32], tile: u32) -> CpuClient {
+    let mut client = CpuClient::new(config);
+    client.state.my_seat_wind = Wind::South;
+    client.state.remaining_tiles = 50;
+    client.state.my_hand = types(hand);
+    client.state.pending_call_tile = Some(Tile::new(tile));
+    client
+}
+
+#[test]
+fn test_call_style_sets_which_pons_are_made() {
+    // #403: a White pon brings the White-pair hand a step closer to
+    // tenpai; a 6s pon makes the all-simples hand tenpai.
+    let all_simples = [
+        Tile::M2,
+        Tile::M3,
+        Tile::M4,
+        Tile::P4,
+        Tile::P5,
+        Tile::P6,
+        Tile::S2,
+        Tile::S3,
+        Tile::S6,
+        Tile::S6,
+        Tile::M8,
+        Tile::M8,
+        Tile::P7,
+    ];
+    let balanced = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    let pons = |config: CpuConfig| {
+        (
+            offered(config.clone(), &WHITE_PAIR_TWO_STEPS, Tile::Z5).should_pon(),
+            offered(config, &all_simples, Tile::S6).should_pon(),
+        )
+    };
+    assert_eq!(pons(balanced.clone()), (true, true));
+    assert_eq!(
+        pons(balanced.clone().with_call_style(CallStyle::Closed)),
+        (false, false)
+    );
+    assert_eq!(
+        pons(balanced.with_call_style(CallStyle::ValueHonours)),
+        (true, false)
+    );
+}
+
+#[test]
+fn test_call_style_overrides_the_personality() {
+    // #403: HighValue never chis; with the closer style it chis 6p onto
+    // 4-5p like Balanced.
+    let chi = |config: CpuConfig| {
+        offered(config, &WHITE_PAIR_TWO_STEPS, Tile::P6)
+            .select_chi_option(&[[Tile::new(Tile::P4), Tile::new(Tile::P5)]])
+    };
+    let high_value = CpuConfig::new(CpuLevel::Normal, CpuPersonality::HighValue);
+    assert_eq!(chi(high_value.clone()), None);
+    assert!(chi(high_value.clone().with_call_style(CallStyle::Closer)).is_some());
+    assert_eq!(
+        chi(high_value.with_call_style(CallStyle::ValueHonours)),
+        None
+    );
+}
+
+#[test]
+fn test_wider_call_style_takes_a_pon_for_more_tiles() {
+    // #403: one step from tenpai with an 8m pair as the head. The 8m pon
+    // stays one step away but leaves 28 tiles to draw instead of 16.
+    let hand = [
+        Tile::M2,
+        Tile::M3,
+        Tile::M4,
+        Tile::P4,
+        Tile::P5,
+        Tile::P6,
+        Tile::S2,
+        Tile::S3,
+        Tile::S6,
+        Tile::S7,
+        Tile::M8,
+        Tile::M8,
+        Tile::P9,
+    ];
+    let balanced = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    let pons = |config: CpuConfig| offered(config, &hand, Tile::M8).should_pon();
+    assert!(!pons(balanced.clone()));
+    assert!(!pons(balanced.clone().with_call_style(CallStyle::Closer)));
+    assert!(pons(balanced.with_call_style(CallStyle::Wider)));
+}
