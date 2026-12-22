@@ -448,6 +448,12 @@ impl CpuGameState {
         self.active_scores().iter().copied().fold(my, i32::max) - my
     }
 
+    /// Whether we draw again after the current turn: the wall must still
+    /// hold a tile for every player, ourselves last (#407, #419).
+    pub fn has_draw_after_this(&self) -> bool {
+        self.remaining_tiles >= self.player_count()
+    }
+
     /// Points by which we lead the best other player; zero or negative
     /// when not leading alone.
     pub fn lead_over_next(&self) -> i32 {

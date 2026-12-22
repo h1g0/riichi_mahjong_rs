@@ -156,7 +156,7 @@ cargo run -p mahjong-server --release --example cpu_simulation -- 100 42 2>/dev/
 おり、`CpuConfig::without_group` で 1 グループだけを外せます。
 
 ```sh
-cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 NoYakuCall Tegawari
+cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 NoYakuCall GoodShapeRiichi
 ```
 
 引数は「対局ペア数」「シード」「スレッド数」と、測りたいグループです（`all` は
