@@ -73,6 +73,10 @@ pub struct CpuGameState {
     pub opened_all_inside: bool,
     /// Whether special double-yakuman variants are enabled
     pub double_yakuman: bool,
+    /// Whether 4 han 30 fu and 3 han 60 fu round up to mangan
+    pub kiriage_mangan: bool,
+    /// Whether 13 han or more without a yakuman counts as a yakuman
+    pub counted_yakuman: bool,
     /// Extracted North count per player, indexed by wind
     pub pei_counts: [u8; 4],
 
@@ -129,6 +133,8 @@ impl CpuGameState {
             nuki_dora: false,
             opened_all_inside: true,
             double_yakuman: true,
+            kiriage_mangan: true,
+            counted_yakuman: true,
             pei_counts: [0; 4],
             pending_calls: Vec::new(),
             pending_call_tile: None,

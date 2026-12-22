@@ -3077,3 +3077,22 @@ fn test_aim_is_strong_only_and_reset_each_hand() {
     client.handle_event(&game_started_event(Wind::West, leaning_outside_hand()));
     assert_eq!(client.state.aim, None);
 }
+
+#[test]
+fn test_new_with_rules_carries_the_score_tier_rules() {
+    // #399: the riichi judgement compares score tiers, which depend on
+    // mangan rounding up and counted yakuman.
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    let cpu = CpuClient::new_with_rules(config.clone(), &Settings::new(), 0);
+    assert!(cpu.state.kiriage_mangan);
+    assert!(cpu.state.counted_yakuman);
+
+    let rules = Settings {
+        kiriage_mangan: false,
+        counted_yakuman: false,
+        ..Settings::new()
+    };
+    let cpu = CpuClient::new_with_rules(config, &rules, 0);
+    assert!(!cpu.state.kiriage_mangan);
+    assert!(!cpu.state.counted_yakuman);
+}

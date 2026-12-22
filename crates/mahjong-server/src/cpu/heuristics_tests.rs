@@ -5,7 +5,7 @@ use mahjong_core::hand::Hand;
 use mahjong_core::hand_info::hand_analyzer::calc_shanten_number;
 use mahjong_core::tile::Tile;
 
-use crate::cpu::client::CpuPersonality;
+use crate::cpu::client::{CpuPersonality, group_bit, take_applied_groups};
 
 fn make_candidate(tile_type: u32) -> DiscardCandidate {
     let hand = Hand::new(vec![Tile::new(tile_type)], None);
@@ -1778,6 +1778,187 @@ fn test_judge_riichi_damaten_with_mangan() {
         config: &config,
     };
     assert_eq!(judge_riichi(&ctx, None), RiichiJudgement::Declare);
+}
+
+// --- Damaten by score tier (#399) ---
+
+/// A non-yakuman damaten ron of `han` and `fu`.
+fn ron_estimate(han: u32, fu: u32) -> RonEstimate {
+    RonEstimate {
+        han,
+        fu,
+        yakuman_ron: None,
+    }
+}
+
+#[test]
+fn test_riichi_adds_no_tier_follows_the_issue_table() {
+    // #399: each row of the issue's table, under the default rules
+    // (mangan rounding up and counted yakuman on).
+    let state = CpuGameState::new();
+    let rows = [
+        (4, 30, true),   // mangan by rounding up -> 5 han mangan: damaten
+        (4, 40, true),   // mangan -> mangan
+        (3, 60, true),   // mangan by rounding up -> 4 han mangan
+        (5, 30, false),  // mangan -> haneman
+        (6, 30, true),   // haneman -> haneman
+        (7, 30, false),  // haneman -> baiman
+        (8, 30, true),   // baiman -> baiman
+        (9, 30, true),   // baiman -> baiman
+        (10, 30, false), // baiman -> sanbaiman
+        (11, 30, true),  // sanbaiman -> sanbaiman
+        (12, 30, false), // sanbaiman -> counted yakuman
+        (3, 50, false),  // below mangan: the rule does not apply
+        (2, 30, false),
+    ];
+    for (han, fu, expected) in rows {
+        assert_eq!(
+            riichi_adds_no_tier(&state, &ron_estimate(han, fu)),
+            expected,
+            "{han} han {fu} fu"
+        );
+    }
+
+    let yakuman = RonEstimate {
+        han: 13,
+        fu: 40,
+        yakuman_ron: Some(32000),
+    };
+    assert!(riichi_adds_no_tier(&state, &yakuman));
+}
+
+#[test]
+fn test_riichi_adds_no_tier_follows_the_rules() {
+    // #399: without mangan rounding up, 4 han 30 fu is 7,700 and riichi makes
+    // it a mangan, while 4 han 40 fu is a capped mangan either way.
+    let mut state = CpuGameState::new();
+    state.kiriage_mangan = false;
+    assert!(!riichi_adds_no_tier(&state, &ron_estimate(4, 30)));
+    assert!(riichi_adds_no_tier(&state, &ron_estimate(4, 40)));
+    assert!(!riichi_adds_no_tier(&state, &ron_estimate(3, 60)));
+    assert!(riichi_adds_no_tier(&state, &ron_estimate(3, 70)));
+
+    // Without counted yakuman, 13 han stays a sanbaiman.
+    let mut state = CpuGameState::new();
+    state.counted_yakuman = false;
+    assert!(riichi_adds_no_tier(&state, &ron_estimate(12, 30)));
+}
+
+/// The judgements of a Normal CPU without and with
+/// [`HeuristicGroup::DamaTier`].
+fn dama_tier_judgements(state: &CpuGameState) -> (RiichiJudgement, RiichiJudgement) {
+    let default = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    let dama_tier = default.clone().with_group(HeuristicGroup::DamaTier);
+    let judge = |config: &CpuConfig| judge_riichi(&CallContext { state, config }, None);
+    (judge(&default), judge(&dama_tier))
+}
+
+#[test]
+fn test_dama_tier_stays_closed_on_a_four_han_mangan() {
+    // #399: tanyao, pinfu and two dora is 4 han 30 fu, a mangan by
+    // rounding up, and riichi only makes it a 5 han mangan. #170 counts
+    // four han and lets the good shape declare (#169); DamaTier stays
+    // closed.
+    let mut state = riichi_state(&GOOD_SHAPE_TENPAI, Tile::Z3);
+    state.dora_indicators = vec![Tile::new(Tile::S7)]; // two S8
+    assert_eq!(
+        dama_tier_judgements(&state),
+        (RiichiJudgement::Declare, RiichiJudgement::Damaten)
+    );
+
+    // Without mangan rounding up the hand is 7,700 and riichi makes it a
+    // mangan, so it declares.
+    state.kiriage_mangan = false;
+    assert_eq!(
+        dama_tier_judgements(&state),
+        (RiichiJudgement::Declare, RiichiJudgement::Declare)
+    );
+}
+
+#[test]
+fn test_dama_tier_declares_where_riichi_makes_haneman() {
+    // #399: with three dora the hand is a 5 han mangan and riichi makes
+    // it a haneman. #170 stays closed; DamaTier leaves it to the other
+    // rules, and the uncontested good shape declares (#169).
+    let mut state = riichi_state(&GOOD_SHAPE_TENPAI, Tile::Z3);
+    state.dora_indicators = vec![Tile::new(Tile::S7), Tile::new(Tile::M3)];
+    assert_eq!(
+        dama_tier_judgements(&state),
+        (RiichiJudgement::Damaten, RiichiJudgement::Declare)
+    );
+
+    // With a fourth dora it is a 6 han haneman either way: damaten.
+    state.dora_indicators.push(Tile::new(Tile::P1)); // one P2
+    assert_eq!(
+        dama_tier_judgements(&state),
+        (RiichiJudgement::Damaten, RiichiJudgement::Damaten)
+    );
+}
+
+#[test]
+fn test_dama_tier_keeps_the_far_behind_exception() {
+    // #189 still declares a locked hand when far behind.
+    let mut state = riichi_state(&GOOD_SHAPE_TENPAI, Tile::Z3);
+    state.my_seat_wind = Wind::South;
+    state.dora_indicators = vec![Tile::new(Tile::S7)];
+    state.scores = [42000, 8000, 25000, 25000];
+    assert_eq!(dama_tier_judgements(&state).1, RiichiJudgement::Declare);
+}
+
+/// The judgement of `config` on `state`, and whether it recorded
+/// `DamaTier` as having had a say (#410).
+fn dama_tier_say(state: &CpuGameState, config: &CpuConfig) -> (RiichiJudgement, bool) {
+    take_applied_groups();
+    let judgement = judge_riichi(&CallContext { state, config }, None);
+    let applied = take_applied_groups() & group_bit(HeuristicGroup::DamaTier) != 0;
+    (judgement, applied)
+}
+
+#[test]
+fn test_dama_tier_is_recorded_when_it_decides_or_vetoes() {
+    // Review of #452: heuristic_probe counts the decisions a group had a
+    // say in. DamaTier has one when it keeps a hand closed and when it
+    // overrules #170's five-han damaten, but none where #170 cannot act.
+    let on = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+        .with_group(HeuristicGroup::DamaTier);
+    let mut state = riichi_state(&GOOD_SHAPE_TENPAI, Tile::Z3);
+
+    // A 4 han mangan: DamaTier keeps it closed.
+    state.dora_indicators = vec![Tile::new(Tile::S7)];
+    assert_eq!(dama_tier_say(&state, &on), (RiichiJudgement::Damaten, true));
+    // Without #170, which DamaTier only changes, it has no say.
+    let without_170 = on.clone().without_group(HeuristicGroup::DamaMangan);
+    assert_eq!(
+        dama_tier_say(&state, &without_170),
+        (RiichiJudgement::Declare, false)
+    );
+    // Nor far behind, where #189 declares whatever the tier.
+    let mut far_behind = state.clone();
+    far_behind.my_seat_wind = Wind::South;
+    far_behind.scores = [42000, 8000, 25000, 25000];
+    assert_eq!(
+        dama_tier_say(&far_behind, &on),
+        (RiichiJudgement::Declare, false)
+    );
+
+    // A 5 han mangan: DamaTier vetoes #170's damaten.
+    state.dora_indicators.push(Tile::new(Tile::M3));
+    assert_eq!(dama_tier_say(&state, &on), (RiichiJudgement::Declare, true));
+
+    // Below mangan, neither line keeps the hand closed.
+    state.dora_indicators.clear();
+    assert_eq!(
+        dama_tier_say(&state, &on),
+        (RiichiJudgement::Declare, false)
+    );
+}
+
+#[test]
+fn test_dama_tier_is_off_by_default() {
+    for level in [CpuLevel::Normal, CpuLevel::Strong] {
+        let config = CpuConfig::new(level, CpuPersonality::Balanced);
+        assert!(!config.uses(HeuristicGroup::DamaTier), "{level:?}");
+    }
 }
 
 #[test]

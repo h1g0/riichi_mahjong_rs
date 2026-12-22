@@ -299,6 +299,8 @@ impl CpuClient {
         state.nuki_dora = rules.three_player && rules.nuki_dora;
         state.opened_all_inside = rules.opened_all_inside;
         state.double_yakuman = rules.double_yakuman;
+        state.kiriage_mangan = rules.kiriage_mangan;
+        state.counted_yakuman = rules.counted_yakuman;
         CpuClient { config, state }
     }
 
