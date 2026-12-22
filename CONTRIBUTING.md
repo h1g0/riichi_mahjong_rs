@@ -210,6 +210,18 @@ keeps their tiles after the call:
 cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 yaku=settled yaku=kuitan yaku=broad
 ```
 
+`chase=<style>` sets how a closed tenpai answers an opponent's riichi: with a
+chasing riichi or dama. `always` always declares and `damaten` never does.
+`mangan` declares when riichi makes every wait mangan or better, `not-top`
+declares unless in first place alone, and `last` only in last place alone.
+`good-shape` declares with six or more live waits, and `shape-or-mangan` with
+six or more live waits or a mangan. A tenpai with no yaku but riichi still
+declares, and one with no live wait or no draw left stays dama, in every style:
+
+```sh
+cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 chase=always chase=damaten chase=mangan
+```
+
 A second example counts, for each group, the decisions it has a say in
 (`applied`) and the decisions that switching it off changes (`changed`). A
 group that never applies had no chance; one that applies often but changes

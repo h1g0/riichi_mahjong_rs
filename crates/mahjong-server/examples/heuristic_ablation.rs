@@ -31,7 +31,13 @@
 //! a call may rely on (#404): `settled` (only a yaku settled at the call),
 //! `kuitan` (that, or All Simples with a few terminals left), `prospect`
 //! (any prospect, the default) or `broad` (also Mixed Triple Sequence and
-//! Pure Straight).
+//! Pure Straight). `chase=<style>` sets how a closed tenpai with a yaku
+//! answers an opponent's riichi (#453): `always` declares a chasing riichi,
+//! `damaten` never does, `mangan` declares when riichi makes every wait
+//! mangan or better, `not-top` unless in first place alone, `last` only in
+//! last place alone, `good-shape` with six or more live waits, and
+//! `shape-or-mangan` with either. A tenpai with no yaku but riichi still
+//! declares, and one with no live wait or no draw left stays dama.
 //!
 //! One tab-separated line is printed per group. `d_rank` is X's average
 //! placement minus F's, positive when the group helps; `d_score` is X's
