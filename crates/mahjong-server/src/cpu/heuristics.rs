@@ -20,7 +20,7 @@ use mahjong_core::tile::{Tile, TileType, Wind, dora_indicator_to_dora_in};
 use mahjong_core::winning_hand::name::Form;
 
 use super::aim::{aimed_form, call_keeps_aim, yaku_aim_penalty};
-use super::client::{CpuConfig, CpuLevel, YakuCallStyle, is_yakuhai};
+use super::client::{ChaseRiichiStyle, CpuConfig, CpuLevel, YakuCallStyle, is_yakuhai};
 use super::defense::{self, ORPHAN_TYPES};
 use super::evaluator::{
     DiscardCandidate, count_acceptance, count_dora, estimate_hand_value, get_yakuhai_types,
@@ -2154,6 +2154,9 @@ pub enum RiichiJudgement {
 ///   the declaration, stay damaten;
 /// - #168 (weak+): a yakuless closed tenpai declares — without riichi it
 ///   cannot win at all;
+/// - #453: after an opponent's riichi, a [`ChaseRiichiStyle`], when set,
+///   decides alone; a tenpai with no yaku on its live waits still
+///   declares (#168);
 /// - #170 (normal+): when every wait is mangan-class even damaten,
 ///   stay damaten; with [`HeuristicGroup::DamaTier`], only when riichi
 ///   would not raise the tier either (#399);
@@ -2215,6 +2218,34 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
         return RiichiJudgement::Declare;
     }
 
+    let my_idx = CpuGameState::wind_to_index(ctx.state.my_seat_wind);
+    let opponent_riichi = ctx
+        .state
+        .player_riichi
+        .iter()
+        .enumerate()
+        .any(|(i, &r)| i != my_idx && r);
+
+    // #453: after an opponent's riichi, a chasing-riichi style alone
+    // decides. A wait with every copy in sight cannot be won on, so only
+    // the live ones count.
+    if opponent_riichi && let Some(style) = ctx.config.chase_riichi {
+        let live: Vec<usize> = (0..waits.len())
+            .filter(|&i| visible[waits[i] as usize] < 4)
+            .collect();
+        // #168 on the live waits: when none carries a yaku, riichi is the
+        // only way to win.
+        if !live.is_empty()
+            && live.iter().all(|&i| values[i].is_none())
+            && ctx.config.applies(HeuristicGroup::YakulessRiichi)
+        {
+            return RiichiJudgement::Declare;
+        }
+        let live_waits: Vec<TileType> = live.iter().map(|&i| waits[i]).collect();
+        let mangan = || mangan_with_riichi(ctx.state, &remaining, &melds, &live_waits);
+        return chase_riichi(ctx.state, style, wait_count >= 6, mangan);
+    }
+
     // #428: in the final hand, the placement a win reaches decides. `uses`
     // comes first, as the estimate scores every wait twice.
     if ctx.config.level >= CpuLevel::Normal
@@ -2236,14 +2267,6 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
     {
         return RiichiJudgement::Damaten;
     }
-
-    let my_idx = CpuGameState::wind_to_index(ctx.state.my_seat_wind);
-    let opponent_riichi = ctx
-        .state
-        .player_riichi
-        .iter()
-        .enumerate()
-        .any(|(i, &r)| i != my_idx && r);
 
     // #169: an uncontested good shape declares for value.
     if wait_count >= 6 && !opponent_riichi && ctx.config.applies(HeuristicGroup::GoodShapeRiichi) {
@@ -2321,18 +2344,65 @@ const MANGAN_BASE_POINTS: u32 = 2000;
 /// ron, so the fu stay. Base points rather than [`ScoreRank`] decide,
 /// since without mangan rounding up 4 han 40 fu is still a capped mangan.
 fn riichi_adds_no_tier(state: &CpuGameState, ron: &RonEstimate) -> bool {
-    let base = |han| {
-        let rank = determine_rank_with_rules(
-            han,
-            ron.fu,
-            ron.yakuman_ron.is_some(),
-            state.counted_yakuman,
-            state.kiriage_mangan,
-        );
-        calculate_base_points(han, ron.fu, rank)
+    let damaten = ron_base_points(state, ron, ron.han);
+    damaten >= MANGAN_BASE_POINTS && ron_base_points(state, ron, ron.han + 1) == damaten
+}
+
+/// Base points of `ron` counted at `han`, under the table's rules.
+fn ron_base_points(state: &CpuGameState, ron: &RonEstimate, han: u32) -> u32 {
+    let rank = determine_rank_with_rules(
+        han,
+        ron.fu,
+        ron.yakuman_ron.is_some(),
+        state.counted_yakuman,
+        state.kiriage_mangan,
+    );
+    calculate_base_points(han, ron.fu, rank)
+}
+
+/// Whether, with riichi, a ron on every wait in `waits` is mangan or
+/// better; false with no wait.
+fn mangan_with_riichi(
+    state: &CpuGameState,
+    remaining: &[Tile],
+    melds: &[Meld],
+    waits: &[TileType],
+) -> bool {
+    !waits.is_empty()
+        && waits.iter().all(|&wait| {
+            estimate_ron(state, remaining, melds, wait, true)
+                .is_some_and(|ron| ron_base_points(state, &ron, ron.han) >= MANGAN_BASE_POINTS)
+        })
+}
+
+/// The chasing-riichi verdict of `style` for a closed tenpai with a yaku.
+/// First and last place count only when held alone, so that equal scores
+/// at the start are neither.
+fn chase_riichi(
+    state: &CpuGameState,
+    style: ChaseRiichiStyle,
+    good_shape: bool,
+    mangan: impl Fn() -> bool,
+) -> RiichiJudgement {
+    let sole_last = || {
+        let my = state.my_score();
+        let my_idx = CpuGameState::wind_to_index(state.my_seat_wind);
+        (0..state.player_count()).all(|i| i == my_idx || state.scores[i] > my)
     };
-    let damaten = base(ron.han);
-    damaten >= MANGAN_BASE_POINTS && base(ron.han + 1) == damaten
+    let declare = match style {
+        ChaseRiichiStyle::Always => true,
+        ChaseRiichiStyle::Damaten => false,
+        ChaseRiichiStyle::Mangan => mangan(),
+        ChaseRiichiStyle::NotTop => state.lead_over_next() <= 0,
+        ChaseRiichiStyle::Last => sole_last(),
+        ChaseRiichiStyle::GoodShape => good_shape,
+        ChaseRiichiStyle::GoodShapeOrMangan => good_shape || mangan(),
+    };
+    if declare {
+        RiichiJudgement::Declare
+    } else {
+        RiichiJudgement::Damaten
+    }
 }
 
 /// Live upgrade draws at or above which an early bad-shape tenpai waits a
@@ -2452,8 +2522,9 @@ pub(crate) fn estimate_ron_han(
 }
 
 /// Estimated points of a hypothetical ron win, with or without a riichi
-/// declaration; `None` when the hand cannot ron (#428). Honba and riichi
-/// sticks are not included; ura dora and ippatsu are excluded.
+/// declared now (see [`estimate_ron`]); `None` when the hand cannot ron
+/// (#428). Honba and riichi sticks are not included; ura dora and ippatsu
+/// are excluded.
 pub(crate) fn estimate_ron_points(
     state: &CpuGameState,
     remaining: &[Tile],
@@ -2490,6 +2561,8 @@ struct RonEstimate {
     yakuman_ron: Option<u32>,
 }
 
+/// A hypothetical ron on `wait`. With `riichi`, the riichi is declared
+/// now, so on our first uninterrupted turn it is a double riichi (#453).
 fn estimate_ron(
     state: &CpuGameState,
     remaining: &[Tile],
@@ -2507,6 +2580,7 @@ fn estimate_ron(
     let mut status = Status::new();
     status.is_self_drawn = false;
     status.has_claimed_riichi = riichi;
+    status.is_double_riichi = riichi && state.riichi_would_be_double();
     status.seat_wind = state.my_seat_wind;
     status.round_wind = state.round_wind;
     status.has_claimed_open = melds.iter().any(|m| m.from != MeldFrom::Myself);

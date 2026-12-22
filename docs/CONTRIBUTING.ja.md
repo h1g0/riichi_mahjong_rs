@@ -207,6 +207,18 @@ cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 -
 cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 yaku=settled yaku=kuitan yaku=broad
 ```
 
+`chase=<方針>` は、他家のリーチを受けて門前で聴牌したときに、追っかけリーチを
+かけるかダマにするかを決めます。`always` は常にリーチし、`damaten` は常にダマに
+します。`mangan` はリーチするとどの待ちでも満貫以上になるときにリーチし、
+`not-top` は単独トップでなければリーチし、`last` は単独ラスのときだけリーチします。
+`good-shape` は見えていない待ち牌が 6 枚以上でリーチし、`shape-or-mangan` は
+6 枚以上か満貫のときにリーチします。どの方針でも、リーチしないと役がない聴牌は
+リーチし、待ち牌が残っていないかツモが残っていない聴牌はダマのままです。
+
+```sh
+cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 chase=always chase=damaten chase=mangan
+```
+
 もう 1 つの example は、グループごとに、判断に関わった回数（`applied`）と、
 外すと判断が変わる回数（`changed`）を数えます。一度も関わらないグループは出番が
 なく、よく関わるのに判断をあまり変えないグループはほかのロジックと重なっています。

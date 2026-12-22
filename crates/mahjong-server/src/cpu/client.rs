@@ -132,6 +132,29 @@ pub enum YakuCallStyle {
     Broad,
 }
 
+/// How a closed tenpai answers an opponent's riichi: declare a chasing
+/// riichi or stay damaten. Each style decides only hands with a yaku; a
+/// yakuless hand still declares (#168), and one with no winning tile or
+/// draw left stays damaten (#419). For comparing ways of playing (#453).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChaseRiichiStyle {
+    /// Always declare.
+    Always,
+    /// Never declare.
+    Damaten,
+    /// Declare when riichi makes every wait mangan or better.
+    Mangan,
+    /// Declare unless in first place alone.
+    NotTop,
+    /// Declare only in last place alone.
+    Last,
+    /// Declare with six or more live waits.
+    GoodShape,
+    /// Declare with six or more live waits, or when riichi makes every
+    /// wait mangan or better.
+    GoodShapeOrMangan,
+}
+
 /// CPU configuration: level plus personality.
 #[derive(Debug, Clone)]
 pub struct CpuConfig {
@@ -153,6 +176,9 @@ pub struct CpuConfig {
     /// Which yaku a call may rely on; `None` is
     /// [`YakuCallStyle::Prospect`] (#404).
     pub yaku_calls: Option<YakuCallStyle>,
+    /// How a closed tenpai answers an opponent's riichi; `None` leaves it
+    /// to the other riichi judgements and the personality.
+    pub chase_riichi: Option<ChaseRiichiStyle>,
 }
 
 impl CpuConfig {
@@ -168,7 +194,14 @@ impl CpuConfig {
                 .fold(0, |mask, &group| mask | group_bit(group)),
             call_style: None,
             yaku_calls: None,
+            chase_riichi: None,
         }
+    }
+
+    /// Returns a copy that answers an opponent's riichi in `style`.
+    pub fn with_chase_riichi(mut self, style: ChaseRiichiStyle) -> Self {
+        self.chase_riichi = Some(style);
+        self
     }
 
     /// Returns a copy whose calls rely on yaku as `style` says (#404).

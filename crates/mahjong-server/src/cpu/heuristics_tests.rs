@@ -4256,3 +4256,219 @@ fn test_tegawari_strong_waits_on_an_early_bad_shape_with_many_upgrades() {
         RiichiJudgement::Declare
     );
 }
+
+/// The riichi verdict of a Strong CPU that answers riichi in `style`.
+fn chase_judgement(state: &CpuGameState, style: ChaseRiichiStyle) -> RiichiJudgement {
+    let config =
+        CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced).with_chase_riichi(style);
+    judge_riichi(
+        &CallContext {
+            state,
+            config: &config,
+        },
+        None,
+    )
+}
+
+/// `hand` with `drawn` to discard, after South's riichi, past our first
+/// discard so that riichi is not a double riichi.
+fn chase_state(hand: &[u32], drawn: u32) -> CpuGameState {
+    let mut state = riichi_state(hand, drawn);
+    state.player_riichi[1] = true;
+    state.all_discards[0] = tiles(&[Tile::Z1]);
+    state
+}
+
+#[test]
+fn test_chase_riichi_styles_after_an_opponent_riichi() {
+    use ChaseRiichiStyle as S;
+    use RiichiJudgement::{Damaten, Declare};
+    // Tanyao and pinfu waiting on 3m/6m: a good shape, 3 han with riichi.
+    let good = chase_state(&GOOD_SHAPE_TENPAI, Tile::Z3);
+    // Tanyao alone on a closed 7m wait.
+    let bad = chase_state(&CHEAP_KANCHAN_TENPAI, Tile::Z3);
+    // Two dora on the 8s pair: 4 han 30 fu, a mangan by rounding up even
+    // without riichi.
+    let mut mangan = good.clone();
+    mangan.dora_indicators = vec![Tile::new(Tile::S7)];
+
+    let cases = [
+        (S::Always, [Declare, Declare, Declare]),
+        (S::Damaten, [Damaten, Damaten, Damaten]),
+        (S::Mangan, [Damaten, Damaten, Declare]),
+        (S::GoodShape, [Declare, Damaten, Declare]),
+        (S::GoodShapeOrMangan, [Declare, Damaten, Declare]),
+        // Equal scores: neither first nor last alone.
+        (S::NotTop, [Declare, Declare, Declare]),
+        (S::Last, [Damaten, Damaten, Damaten]),
+    ];
+    for (style, expected) in cases {
+        let got = [&good, &bad, &mangan].map(|state| chase_judgement(state, style));
+        assert_eq!(got, expected, "{style:?}");
+    }
+}
+
+#[test]
+fn test_chase_riichi_reads_first_and_last_place() {
+    let mut state = chase_state(&GOOD_SHAPE_TENPAI, Tile::Z3);
+    state.scores = [30000, 25000, 25000, 20000];
+    assert_eq!(
+        chase_judgement(&state, ChaseRiichiStyle::NotTop),
+        RiichiJudgement::Damaten
+    );
+    assert_eq!(
+        chase_judgement(&state, ChaseRiichiStyle::Last),
+        RiichiJudgement::Damaten
+    );
+    state.scores = [18000, 25000, 25000, 32000];
+    assert_eq!(
+        chase_judgement(&state, ChaseRiichiStyle::NotTop),
+        RiichiJudgement::Declare
+    );
+    assert_eq!(
+        chase_judgement(&state, ChaseRiichiStyle::Last),
+        RiichiJudgement::Declare
+    );
+}
+
+#[test]
+fn test_chase_riichi_keeps_the_yakuless_and_dead_wait_rules() {
+    // A yakuless hand still declares (#168), even in the damaten style.
+    let yakuless = chase_state(&NO_YAKU_TENPAI, Tile::Z1);
+    assert_eq!(
+        chase_judgement(&yakuless, ChaseRiichiStyle::Damaten),
+        RiichiJudgement::Declare
+    );
+    // With every 7m visible, nothing is left to win on (#419).
+    let mut dead = chase_state(&CHEAP_KANCHAN_TENPAI, Tile::Z3);
+    dead.all_discards[2] = tiles(&[Tile::M7, Tile::M7, Tile::M7, Tile::M7]);
+    assert_eq!(
+        chase_judgement(&dead, ChaseRiichiStyle::Always),
+        RiichiJudgement::Damaten
+    );
+}
+
+#[test]
+fn test_chase_riichi_waits_for_an_opponent_riichi() {
+    // Without an opponent's riichi, the style changes nothing.
+    let state = riichi_state(&CHEAP_KANCHAN_TENPAI, Tile::Z3);
+    let default = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let expected = judge_riichi(
+        &CallContext {
+            state: &state,
+            config: &default,
+        },
+        None,
+    );
+    for style in [ChaseRiichiStyle::Always, ChaseRiichiStyle::Damaten] {
+        assert_eq!(chase_judgement(&state, style), expected, "{style:?}");
+    }
+}
+
+#[test]
+fn test_chase_riichi_mangan_counts_a_double_riichi() {
+    // Review of #455: South's first draw after East's riichi. Tanyao, one
+    // dora and riichi on the closed 7m wait is 3 han 40 fu; a double
+    // riichi makes it 4 han, a mangan.
+    let mut state = riichi_state(&CHEAP_KANCHAN_TENPAI, Tile::Z3);
+    state.my_seat_wind = Wind::South;
+    state.player_riichi[0] = true;
+    state.all_discards[0] = tiles(&[Tile::Z1]);
+    state.dora_indicators = tiles(&[Tile::M1]);
+    assert!(state.riichi_would_be_double());
+    for style in [
+        ChaseRiichiStyle::Mangan,
+        ChaseRiichiStyle::GoodShapeOrMangan,
+    ] {
+        assert_eq!(
+            chase_judgement(&state, style),
+            RiichiJudgement::Declare,
+            "{style:?}"
+        );
+    }
+
+    // Past our first discard, or after a call, riichi is one han.
+    let mut later = state.clone();
+    later.all_discards[1] = tiles(&[Tile::Z2]);
+    let mut called = state.clone();
+    called.player_melds[2] = vec![pon_meld(Tile::Z5)];
+    for state in [later, called] {
+        assert!(!state.riichi_would_be_double());
+        assert_eq!(
+            chase_judgement(&state, ChaseRiichiStyle::Mangan),
+            RiichiJudgement::Damaten
+        );
+    }
+}
+
+#[test]
+fn test_chase_riichi_mangan_skips_a_wait_held_four_times() {
+    // Review of #455: 1111234m 123p 123s waits on 1m and 4m, but all four
+    // 1m are in the hand. On 4m, riichi, the mixed triple sequence and
+    // the 2p dora make 4 han 40 fu, a mangan.
+    let hand = [
+        Tile::M1,
+        Tile::M1,
+        Tile::M1,
+        Tile::M1,
+        Tile::M2,
+        Tile::M3,
+        Tile::M4,
+        Tile::P1,
+        Tile::P2,
+        Tile::P3,
+        Tile::S1,
+        Tile::S2,
+        Tile::S3,
+    ];
+    let mut state = chase_state(&hand, Tile::Z3);
+    state.dora_indicators = tiles(&[Tile::P1]);
+    for (style, expected) in [
+        (ChaseRiichiStyle::Mangan, RiichiJudgement::Declare),
+        (
+            ChaseRiichiStyle::GoodShapeOrMangan,
+            RiichiJudgement::Declare,
+        ),
+        // Three live 4m are not a good shape.
+        (ChaseRiichiStyle::GoodShape, RiichiJudgement::Damaten),
+    ] {
+        assert_eq!(chase_judgement(&state, style), expected, "{style:?}");
+    }
+}
+
+#[test]
+fn test_chase_riichi_yakuless_on_the_live_waits_declares() {
+    // Review of #455: 23455m 456p 678s 55z waits on 5m and 5z. Only the
+    // dead 5z carries a yaku (white dragon); on 5m the pair of whites
+    // breaks All Simples, so riichi is the only way to win.
+    let hand = [
+        Tile::M2,
+        Tile::M3,
+        Tile::M4,
+        Tile::M5,
+        Tile::M5,
+        Tile::P4,
+        Tile::P5,
+        Tile::P6,
+        Tile::S6,
+        Tile::S7,
+        Tile::S8,
+        Tile::Z5,
+        Tile::Z5,
+    ];
+    let mut state = chase_state(&hand, Tile::Z3);
+    state.all_discards[2] = tiles(&[Tile::Z5, Tile::Z5]);
+    for style in [ChaseRiichiStyle::Damaten, ChaseRiichiStyle::Last] {
+        assert_eq!(
+            chase_judgement(&state, style),
+            RiichiJudgement::Declare,
+            "{style:?}"
+        );
+    }
+    // With a white dragon left to win on, the hand has a yaku.
+    state.all_discards[2] = tiles(&[Tile::Z5]);
+    assert_eq!(
+        chase_judgement(&state, ChaseRiichiStyle::Damaten),
+        RiichiJudgement::Damaten
+    );
+}

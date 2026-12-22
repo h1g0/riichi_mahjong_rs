@@ -31,7 +31,13 @@
 //! a call may rely on (#404): `settled` (only a yaku settled at the call),
 //! `kuitan` (that, or All Simples with a few terminals left), `prospect`
 //! (any prospect, the default) or `broad` (also Mixed Triple Sequence and
-//! Pure Straight).
+//! Pure Straight). `chase=<style>` sets how a closed tenpai with a yaku
+//! answers an opponent's riichi (#453): `always` declares a chasing riichi,
+//! `damaten` never does, `mangan` declares when riichi makes every wait
+//! mangan or better, `not-top` unless in first place alone, `last` only in
+//! last place alone, `good-shape` with six or more live waits, and
+//! `shape-or-mangan` with either. A tenpai with no yaku but riichi still
+//! declares, and one with no live wait or no draw left stays dama.
 //!
 //! One tab-separated line is printed per group. `d_rank` is X's average
 //! placement minus F's, positive when the group helps; `d_score` is X's
@@ -43,14 +49,17 @@ use std::process::ExitCode;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use mahjong_server::cpu::client::{CallStyle, CpuConfig, CpuLevel, CpuPersonality, YakuCallStyle};
+use mahjong_server::cpu::client::{
+    CallStyle, ChaseRiichiStyle, CpuConfig, CpuLevel, CpuPersonality, YakuCallStyle,
+};
 use mahjong_server::cpu::heuristics::HeuristicGroup;
 use mahjong_server::simulation::{CpuStats, SimulationConfig, SimulationStats, run_simulation};
 use mahjong_server::table::GameSettings;
 
 const USAGE: &str = "usage: heuristic_ablation <pairs> <seed> <threads> [--base <groups>] <groups>...\n\
 groups: aa, all, or HeuristicGroup names, on=<HeuristicGroup>,\n\
-calls=<closed|value|closer|wider> and yaku=<settled|kuitan|prospect|broad> joined with +";
+calls=<closed|value|closer|wider>, yaku=<settled|kuitan|prospect|broad> and\n\
+chase=<always|damaten|mangan|not-top|last|good-shape|shape-or-mangan> joined with +";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -143,6 +152,7 @@ enum Change {
     With(HeuristicGroup),
     Calls(CallStyle),
     Yaku(YakuCallStyle),
+    Chase(ChaseRiichiStyle),
 }
 
 /// The changes named in `spec`, joined with `+`, or `None` if any is
@@ -170,6 +180,19 @@ fn parse_changes(spec: &str) -> Option<Vec<Change>> {
                 }
                 .map(Change::Yaku);
             }
+            if let Some(style) = name.strip_prefix("chase=") {
+                return match style {
+                    "always" => Some(ChaseRiichiStyle::Always),
+                    "damaten" => Some(ChaseRiichiStyle::Damaten),
+                    "mangan" => Some(ChaseRiichiStyle::Mangan),
+                    "not-top" => Some(ChaseRiichiStyle::NotTop),
+                    "last" => Some(ChaseRiichiStyle::Last),
+                    "good-shape" => Some(ChaseRiichiStyle::GoodShape),
+                    "shape-or-mangan" => Some(ChaseRiichiStyle::GoodShapeOrMangan),
+                    _ => None,
+                }
+                .map(Change::Chase);
+            }
             if let Some(group) = name.strip_prefix("on=") {
                 return find_group(group).map(Change::With);
             }
@@ -192,6 +215,7 @@ fn apply_changes(config: CpuConfig, changes: &[Change]) -> CpuConfig {
         Change::With(group) => config.with_group(group),
         Change::Calls(style) => config.with_call_style(style),
         Change::Yaku(style) => config.with_yaku_calls(style),
+        Change::Chase(style) => config.with_chase_riichi(style),
     })
 }
 
