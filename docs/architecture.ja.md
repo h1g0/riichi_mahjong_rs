@@ -180,6 +180,7 @@ let accepted: bool = driver.handle_action(seat, action);
 | [`state.rs`](../crates/mahjong-server/src/cpu/state.rs) | イベント列から組み立て直す `CpuGameState`。その席の人間が知り得る情報しか持ちません。これがこのクレートの「イカサマをしない」保証です。 |
 | [`evaluator.rs`](../crates/mahjong-server/src/cpu/evaluator.rs) | 打牌候補ごとの評価。打った後のシャンテン数、受け入れ、推定打点。 |
 | [`heuristics.rs`](../crates/mahjong-server/src/cpu/heuristics.rs) | 人間的な打牌のセオリーを、候補への加点・減点として表現します。各セオリーは `DISCARD_HEURISTICS` に登録された `DiscardHeuristic` で、CPU のレベルで有効なものだけが適用されます。分岐の山ではなくこのレジストリ方式にしていることが、レベル別の切り替えとセオリー単位のテストを可能にしています。また、各セオリーはいずれかの `HeuristicGroup` に属しており、`CpuConfig::without_group` でそのグループだけを外して効果を測れます。 |
+| [`yaku_route.rs`](../crates/mahjong-server/src/cpu/yaku_route.rs) | 副露した手が、役のある聴牌まであと何手か。副露した手は立直で役を付けられないためです。 |
 | [`defense.rs`](../crates/mahjong-server/src/cpu/defense.rs) | 牌の安全度（現物、筋、壁、字牌、端牌）と、相手ごとの脅威モデル（立直、副露、染め手の気配、役満の気配）の組み合わせ。 |
 | [`personalities.rs`](../crates/mahjong-server/src/cpu/personalities.rs) | 各性格の背後にあるパラメータ一式。 |
 
