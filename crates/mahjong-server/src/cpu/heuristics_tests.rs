@@ -2235,3 +2235,139 @@ fn test_heuristic_can_reference_candidate_and_context() {
         0.0
     );
 }
+
+// --- Melds and extracted North tiles in the value estimate (#423, #422) ---
+
+/// A 2-shanten hand around a P8 triplet that the dora (P8) makes worth
+/// three han: concealed, or called as a pon.
+fn dora_triplet_state(called: bool) -> CpuGameState {
+    let mut state = CpuGameState::new();
+    state.my_seat_wind = Wind::South;
+    state.dora_indicators = vec![Tile::new(Tile::P7)];
+    state.player_riichi[2] = true;
+    let mut hand = vec![
+        Tile::M3,
+        Tile::M4,
+        Tile::M6,
+        Tile::P4,
+        Tile::P5,
+        Tile::S6,
+        Tile::S7,
+        Tile::S2,
+        Tile::S2,
+        Tile::Z3,
+    ];
+    if called {
+        state.player_melds[1] = vec![pon_meld(Tile::P8)];
+    } else {
+        hand.extend([Tile::P8; 3]);
+    }
+    state.my_hand = tiles(&hand);
+    state
+}
+
+#[test]
+fn test_judge_push_counts_dora_in_called_triplet() {
+    // #423: a dora pon is worth as much as the same concealed triplet.
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    for called in [false, true] {
+        let state = dora_triplet_state(called);
+        let ctx = CallContext {
+            state: &state,
+            config: &config,
+        };
+        assert_eq!(judge_push(&ctx, 1), PushJudgement::Push, "called: {called}");
+    }
+}
+
+#[test]
+fn test_hand_value_counts_melds() {
+    // #423: dora, value honours and quads in melds count like the same
+    // tiles in the hand.
+    let mut state = CpuGameState::new();
+    state.my_seat_wind = Wind::South;
+    state.dora_indicators = vec![Tile::new(Tile::P7)];
+    let hand = tiles(&[Tile::M3, Tile::M4]);
+
+    let concealed = estimate_hand_value(
+        &tiles(&[Tile::M3, Tile::M4, Tile::P8, Tile::P8, Tile::P8]),
+        &[],
+        &state,
+    );
+    let called = estimate_hand_value(&hand, &[pon_meld(Tile::P8)], &state);
+    assert_eq!(called, concealed);
+
+    let quad = Meld {
+        category: MeldType::Kan,
+        ..pon_meld(Tile::P8)
+    };
+    assert_eq!(
+        estimate_hand_value(&hand, &[quad], &state),
+        called + 2.0,
+        "a quad holds four dora"
+    );
+
+    let white = estimate_hand_value(&hand, &[pon_meld(Tile::Z5)], &state);
+    let guest = estimate_hand_value(&hand, &[pon_meld(Tile::Z3)], &state);
+    assert!(white > guest, "a value-honour pon adds value");
+}
+
+#[test]
+fn test_hand_value_all_simples_counts_melds() {
+    // #423: a terminal in a meld rules out All Simples, and an open hand
+    // has none when open All Simples is off.
+    let state = CpuGameState::new();
+    let hand = tiles(&[Tile::M3, Tile::M4, Tile::P5, Tile::P5]);
+    let simple = estimate_hand_value(&hand, &[chi_meld(Tile::S2)], &state);
+    let terminal = estimate_hand_value(&hand, &[chi_meld(Tile::S1)], &state);
+    assert_eq!(simple - terminal, 1.5);
+
+    let mut no_kuitan = CpuGameState::new();
+    no_kuitan.opened_all_inside = false;
+    assert_eq!(
+        estimate_hand_value(&hand, &[chi_meld(Tile::S2)], &no_kuitan),
+        terminal
+    );
+}
+
+#[test]
+fn test_hand_value_counts_extracted_north() {
+    // #422: each extracted North is a han, and another when an indicator
+    // points at North.
+    let mut state = CpuGameState::new();
+    state.three_player = true;
+    state.nuki_dora = true;
+    state.my_seat_wind = Wind::South;
+    let hand = tiles(&[Tile::M1, Tile::P3]);
+    let base = estimate_hand_value(&hand, &[], &state);
+
+    state.pei_counts[1] = 2;
+    assert_eq!(pei_dora_count(&state), 2);
+    assert_eq!(estimate_hand_value(&hand, &[], &state), base + 4.0);
+
+    state.dora_indicators = vec![Tile::new(Tile::Z3)]; // dora: North
+    assert_eq!(pei_dora_count(&state), 4);
+}
+
+#[test]
+fn test_extracted_north_is_a_value_element_for_calls() {
+    // #422: a cheap distant call is not cheap with a North extracted.
+    let mut state = CpuGameState::new();
+    state.my_seat_wind = Wind::South;
+    let melds = vec![chi_meld(Tile::S2)];
+    let hand = tiles(&[
+        Tile::M2,
+        Tile::M3,
+        Tile::P4,
+        Tile::P5,
+        Tile::S6,
+        Tile::S7,
+        Tile::M6,
+        Tile::P8,
+        Tile::S4,
+        Tile::M7,
+    ]);
+    assert!(is_cheap_distant_call(&state, &hand, &melds, false, true));
+    state.pei_counts[1] = 1;
+    assert!(!is_cheap_distant_call(&state, &hand, &melds, false, true));
+}

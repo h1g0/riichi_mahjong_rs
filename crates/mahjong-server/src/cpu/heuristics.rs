@@ -19,7 +19,9 @@ use mahjong_core::winning_hand::name::Form;
 
 use super::client::{CpuConfig, CpuLevel, is_yakuhai};
 use super::defense::ORPHAN_TYPES;
-use super::evaluator::{DiscardCandidate, estimate_hand_value, get_yakuhai_types};
+use super::evaluator::{
+    DiscardCandidate, count_dora, estimate_hand_value, get_yakuhai_types, pei_dora_count,
+};
 use super::state::CpuGameState;
 use super::yaku_route::yaku_aware_shanten;
 
@@ -1244,7 +1246,7 @@ pub fn judge_push(ctx: &CallContext, threat_count: usize) -> PushJudgement {
     };
     if shanten.as_i32() == 2
         && threat_count == 1
-        && estimate_hand_value(&all_tiles, ctx.state) >= value_threshold
+        && estimate_hand_value(&all_tiles, ctx.state.my_melds(), ctx.state) >= value_threshold
     {
         return PushJudgement::Push;
     }
@@ -1432,21 +1434,14 @@ pub(crate) fn estimate_ron_han(
         .ok()
         .flatten()?;
 
-    let mut dora = 0u32;
-    for t in remaining
-        .iter()
-        .chain(melds.iter().flat_map(|m| m.tiles.iter()))
-        .chain(std::iter::once(&win_tile))
-    {
-        if t.is_red_dora() {
-            dora += 1;
-        }
-        for indicator in &state.dora_indicators {
-            if dora_indicator_to_dora_in(indicator.get(), state.three_player) == t.get() {
-                dora += 1;
-            }
-        }
-    }
+    let meld_tiles: Vec<Tile> = melds.iter().flat_map(Meld::expanded_tiles).collect();
+    let dora = count_dora(
+        remaining
+            .iter()
+            .chain(&meld_tiles)
+            .chain(std::iter::once(&win_tile)),
+        state,
+    ) + pei_dora_count(state);
 
     Some(result.han + dora)
 }
@@ -1535,20 +1530,13 @@ fn is_cheap_distant_call(
         return false;
     }
 
-    // Value elements: dora and red fives.
-    let all_tiles = hand_after
-        .iter()
-        .chain(melds_after.iter().flat_map(|m| m.tiles.iter()));
+    // Value elements: dora, red fives and extracted North tiles.
+    let meld_tiles: Vec<Tile> = melds_after.iter().flat_map(Meld::expanded_tiles).collect();
+    if count_dora(hand_after.iter().chain(&meld_tiles), state) + pei_dora_count(state) > 0 {
+        return false;
+    }
     let mut counts = [0u8; 34];
-    for t in all_tiles {
-        if t.is_red_dora() {
-            return false;
-        }
-        for indicator in &state.dora_indicators {
-            if dora_indicator_to_dora_in(indicator.get(), state.three_player) == t.get() {
-                return false;
-            }
-        }
+    for t in hand_after.iter().chain(&meld_tiles) {
         counts[t.get() as usize] += 1;
     }
 
