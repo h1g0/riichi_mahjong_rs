@@ -1,4 +1,5 @@
-//! Counts how often each CPU heuristic group changes a decision.
+//! Counts how often each CPU heuristic group has a say in a decision, and
+//! how often it changes one.
 //!
 //! Usage:
 //! ```sh
@@ -9,7 +10,10 @@
 //! a copy of the deciding CPU with one group switched off is asked what it
 //! would do instead (see `simulation::count_decision_changes`). The first
 //! line gives the games and decisions; then one tab-separated line per group
-//! gives the changed decisions, per player per game and per thousand.
+//! gives the changed decisions, per player per game and per thousand, and
+//! the decisions in which the group's condition held (`applied`, #410). A
+//! group that applies often but changes little overlaps other logic; one
+//! that never applies had no chance.
 
 use std::process::ExitCode;
 use std::sync::Mutex;
@@ -43,8 +47,13 @@ fn main() -> ExitCode {
 
     let next = AtomicUsize::new(0);
     let failures = AtomicUsize::new(0);
-    // (games played, decisions, changed decisions per group)
-    let totals = Mutex::new((0u64, 0u64, vec![0u64; groups.len()]));
+    // (games played, decisions, changed and applied decisions per group)
+    let totals = Mutex::new((
+        0u64,
+        0u64,
+        vec![0u64; groups.len()],
+        vec![0u64; groups.len()],
+    ));
     std::thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(|| {
@@ -69,6 +78,9 @@ fn main() -> ExitCode {
                             for (total, changed) in totals.2.iter_mut().zip(changes.changed) {
                                 *total += changed;
                             }
+                            for (total, applied) in totals.3.iter_mut().zip(changes.applied) {
+                                *total += applied;
+                            }
                         }
                         Err(_) => {
                             failures.fetch_add(1, Ordering::Relaxed);
@@ -79,7 +91,7 @@ fn main() -> ExitCode {
         }
     });
 
-    let (played, decisions, changed) = totals
+    let (played, decisions, changed, applied) = totals
         .into_inner()
         .expect("no thread panics while holding the lock");
     println!(
@@ -87,11 +99,12 @@ fn main() -> ExitCode {
         failures.into_inner()
     );
     let player_games = (played * 4).max(1) as f64;
-    for (group, changed) in groups.iter().zip(changed) {
+    for ((group, changed), applied) in groups.iter().zip(changed).zip(applied) {
         println!(
-            "{group:?}\tchanged={changed}\tper_player_game={:.3}\tper_mille={:.3}",
+            "{group:?}\tchanged={changed}\tper_player_game={:.3}\tper_mille={:.3}\tapplied={applied}\tapplied_per_mille={:.3}",
             changed as f64 / player_games,
-            changed as f64 / decisions.max(1) as f64 * 1000.0
+            changed as f64 / decisions.max(1) as f64 * 1000.0,
+            applied as f64 / decisions.max(1) as f64 * 1000.0
         );
     }
     ExitCode::SUCCESS

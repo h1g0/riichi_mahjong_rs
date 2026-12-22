@@ -1,6 +1,8 @@
 //! CPU client: receives ServerEvents and returns ClientActions, speaking
 //! exactly the same protocol as a human player.
 
+use std::cell::Cell;
+
 use mahjong_core::hand::Hand;
 use mahjong_core::hand_info::hand_analyzer::{calc_shanten_number, calc_shanten_number_by_form};
 use mahjong_core::hand_info::meld::{Meld, MeldFrom, MeldType};
@@ -144,10 +146,56 @@ impl CpuConfig {
     pub fn uses(&self, group: HeuristicGroup) -> bool {
         self.heuristics_enabled && self.disabled_groups & group_bit(group) == 0
     }
+
+    /// The same answer as [`CpuConfig::uses`], for a rule whose own
+    /// condition already holds. When the group is on, it also records on
+    /// this thread that the group had a say, so that `heuristic_probe` can
+    /// tell a group that never gets a chance from one that other logic
+    /// overlaps (#410). See [`take_applied_groups`].
+    pub fn applies(&self, group: HeuristicGroup) -> bool {
+        let applies = self.uses(group);
+        if applies {
+            record_applied(group);
+        }
+        applies
+    }
+
+    /// Whether base logic that makes the same play as `group` may run, for
+    /// base logic whose own condition already holds.
+    ///
+    /// It stops only when the group is switched off on its own with
+    /// [`CpuConfig::without_group`], so that a measurement without the
+    /// group lacks the play itself (#410). A CPU made with
+    /// [`CpuConfig::without_heuristics`] keeps the base logic, whatever
+    /// groups are switched off. Like [`CpuConfig::applies`], it records
+    /// that a group that is on had a say.
+    pub fn allows_base_play(&self, group: HeuristicGroup) -> bool {
+        let uses = self.uses(group);
+        if uses {
+            record_applied(group);
+        }
+        uses || !self.heuristics_enabled
+    }
 }
 
-fn group_bit(group: HeuristicGroup) -> u64 {
+pub(crate) fn group_bit(group: HeuristicGroup) -> u64 {
     1 << group as u32
+}
+
+thread_local! {
+    /// Bit mask of the groups recorded by [`CpuConfig::applies`] on this
+    /// thread since the last [`take_applied_groups`].
+    static APPLIED_GROUPS: Cell<u64> = const { Cell::new(0) };
+}
+
+fn record_applied(group: HeuristicGroup) {
+    APPLIED_GROUPS.with(|applied| applied.set(applied.get() | group_bit(group)));
+}
+
+/// Returns and clears the groups that had a say on this thread (#410), as
+/// a bit mask of [`group_bit`]s.
+pub(crate) fn take_applied_groups() -> u64 {
+    APPLIED_GROUPS.with(|applied| applied.replace(0))
 }
 
 /// Shuffles CPU configs (i.e. their seat order) in place.
@@ -394,7 +442,7 @@ impl CpuClient {
             let shanten = calc_shanten_number(&hand);
 
             if shanten.is_ready() {
-                let waits = if self.config.uses(HeuristicGroup::RiichiTileWaits) {
+                let waits = if self.config.applies(HeuristicGroup::RiichiTileWaits) {
                     heuristics::remaining_wait_count(&remaining, &melds, &visible)
                 } else {
                     0
@@ -543,15 +591,14 @@ impl CpuClient {
         // Threats: riichi players, plus (with heuristics) opponents with
         // three or more melds, who are very likely tenpai (#180).
         let riichi_count = self.state.player_riichi.iter().filter(|&&r| r).count();
-        let threat_count = if self.config.uses(HeuristicGroup::ThreatMelds) {
-            let my_idx = CpuGameState::wind_to_index(self.state.my_seat_wind);
-            let melded_threats = (0..4)
-                .filter(|&i| {
-                    i != my_idx
-                        && !self.state.player_riichi[i]
-                        && self.state.player_melds[i].len() >= 3
-                })
-                .count();
+        let my_idx = CpuGameState::wind_to_index(self.state.my_seat_wind);
+        let melded_threats = (0..4)
+            .filter(|&i| {
+                i != my_idx && !self.state.player_riichi[i] && self.state.player_melds[i].len() >= 3
+            })
+            .count();
+        let threat_count = if melded_threats > 0 && self.config.applies(HeuristicGroup::ThreatMelds)
+        {
             riichi_count + melded_threats
         } else {
             riichi_count
@@ -560,9 +607,9 @@ impl CpuClient {
         // Fold far-from-tenpai hands late in the round (#183, weak and
         // up): with few draws left, a 2+ shanten hand never pushes,
         // regardless of threats or value.
-        if self.config.uses(HeuristicGroup::EndgameFold)
-            && self.state.remaining_tiles <= super::defense::LATE_HAND_TILES
+        if self.state.remaining_tiles <= super::defense::LATE_HAND_TILES
             && shanten >= 2
+            && self.config.applies(HeuristicGroup::EndgameFold)
         {
             return false;
         }
@@ -592,7 +639,7 @@ impl CpuClient {
         // #425: two or more steps from tenpai against a threat, fold
         // whatever the personality. judge_push has already pushed the
         // valuable hands (#178, #189).
-        if threat_count >= 1 && shanten >= 2 && self.config.uses(HeuristicGroup::PushFold) {
+        if threat_count >= 1 && shanten >= 2 && self.config.applies(HeuristicGroup::PushFold) {
             return false;
         }
 
@@ -604,7 +651,12 @@ impl CpuClient {
             return params.retreat_threshold < 0.5;
         }
 
-        if self.state.remaining_tiles < 15 && shanten >= 2 {
+        // The same play as #183, so it stops when that group is switched
+        // off (#410).
+        if self.state.remaining_tiles < 15
+            && shanten >= 2
+            && self.config.allows_base_play(HeuristicGroup::EndgameFold)
+        {
             return params.retreat_threshold < 0.4;
         }
 
@@ -619,7 +671,7 @@ impl CpuClient {
     /// otherwise declare the draw. Without heuristics only HighValue
     /// continues.
     fn decide_nine_terminals(&self) -> ClientAction {
-        if self.config.uses(HeuristicGroup::Kokushi) {
+        if self.config.applies(HeuristicGroup::Kokushi) {
             let mut counts = [0u8; 34];
             for t in &self.state.my_hand {
                 counts[t.get() as usize] += 1;
@@ -656,6 +708,18 @@ impl CpuClient {
             state: &self.state,
             config: &self.config,
         };
+
+        // #410: a CPU with YakuhaiPon switched off makes no value-honour pon
+        // at all, formal-tenpai and base rules below included, so a
+        // measurement without the group lacks the play itself.
+        if is_yakuhai(
+            called_tile.get(),
+            self.state.my_seat_wind,
+            self.state.round_wind,
+        ) && !self.config.allows_base_play(HeuristicGroup::YakuhaiPon)
+        {
+            return false;
+        }
 
         // #409: near the exhaustive draw, take a formal tenpai.
         if heuristics::hand_after_pon(&self.state, called_tile)
@@ -774,7 +838,7 @@ impl CpuClient {
     /// the hand before it once it is open (#414). A closed hand can still win
     /// with riichi, so its plain shanten stands.
     fn call_reduces_shanten(&self, hand_after: &[Tile], melds_after: &[Meld]) -> bool {
-        let yaku_aware = self.config.uses(HeuristicGroup::OpenHandYaku);
+        let yaku_aware = self.config.applies(HeuristicGroup::OpenHandYaku);
         let shanten = |hand: &[Tile], melds: &[Meld], needs_yaku: bool| {
             if needs_yaku {
                 yaku_route::yaku_aware_shanten(hand, melds, &self.state)

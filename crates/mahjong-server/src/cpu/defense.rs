@@ -70,7 +70,8 @@ const LATENT_THREAT_WEIGHT: f64 = 0.3;
 /// and no threat shown, every opponent counts as a weak one (#408).
 pub fn evaluate_safety(tile: Tile, state: &CpuGameState, config: &CpuConfig) -> f64 {
     let my_idx = CpuGameState::wind_to_index(state.my_seat_wind);
-    let strict = config.uses(HeuristicGroup::ReadingDetail) && config.level >= CpuLevel::Normal;
+    let strict =
+        || config.level >= CpuLevel::Normal && config.applies(HeuristicGroup::ReadingDetail);
     let opponents = (0..state.player_count()).filter(|&i| i != my_idx);
 
     let mut min_safety = 1.0f64;
@@ -92,14 +93,14 @@ pub fn evaluate_safety(tile: Tile, state: &CpuGameState, config: &CpuConfig) -> 
             state,
             Wind::from_index(i),
             &threat,
-            strict,
+            strict(),
         );
         min_safety = min_safety.min(safety);
     }
 
     if !any_threat
-        && config.uses(HeuristicGroup::LatentThreat)
         && state.remaining_tiles <= LATE_HAND_TILES
+        && config.applies(HeuristicGroup::LatentThreat)
     {
         let latent = Threat {
             weight: LATENT_THREAT_WEIGHT,
@@ -112,7 +113,7 @@ pub fn evaluate_safety(tile: Tile, state: &CpuGameState, config: &CpuConfig) -> 
                 state,
                 Wind::from_index(i),
                 &latent,
-                strict,
+                strict(),
             );
             min_safety = min_safety.min(safety);
         }
@@ -141,10 +142,6 @@ pub(crate) fn assess_threat(
             weight: 1.0,
             ..Threat::default()
         });
-    }
-
-    if !config.uses(HeuristicGroup::ThreatMelds) {
-        return None;
     }
 
     let melds = &state.player_melds[idx];
@@ -218,7 +215,7 @@ pub(crate) fn assess_threat(
         threat.weight = threat.weight.max(0.6);
     }
 
-    if threat.weight > 0.0 {
+    if threat.weight > 0.0 && config.applies(HeuristicGroup::ThreatMelds) {
         Some(threat)
     } else {
         None
