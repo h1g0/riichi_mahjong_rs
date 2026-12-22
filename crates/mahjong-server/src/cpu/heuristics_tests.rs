@@ -132,13 +132,31 @@ fn test_without_group_switches_off_only_that_group() {
     for &off in HeuristicGroup::ALL {
         let ablated = full.clone().without_group(off);
         for &group in HeuristicGroup::ALL {
-            assert!(full.uses(group), "{group:?} is off in the full CPU");
+            let on_by_default = !HeuristicGroup::OFF_BY_DEFAULT.contains(&group);
+            assert_eq!(full.uses(group), on_by_default, "{group:?} in the full CPU");
             assert_eq!(
                 ablated.uses(group),
-                group != off,
+                on_by_default && group != off,
                 "switching off {off:?} changed {group:?}"
             );
         }
+    }
+}
+
+#[test]
+fn test_with_group_switches_on_only_that_group() {
+    let full = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    for &on in HeuristicGroup::ALL {
+        let switched = full.clone().with_group(on);
+        for &group in HeuristicGroup::ALL {
+            assert_eq!(
+                switched.uses(group),
+                full.uses(group) || group == on,
+                "switching on {on:?} changed {group:?}"
+            );
+        }
+        // Switching off again wins, whatever the default.
+        assert!(!switched.without_group(on).uses(on), "{on:?}");
     }
 }
 
@@ -3450,4 +3468,139 @@ fn test_straight_route_penalty_keeps_the_pattern_tiles() {
     white.my_hand.truncate(9);
     white.my_hand.extend(tiles(&[Tile::Z5, Tile::Z5]));
     assert_eq!(penalty(&white, broad, Tile::M7), 0.0);
+}
+
+// --- Keeping a safe tile (#400) ---
+
+#[test]
+fn test_keep_safe_tile_is_off_by_default() {
+    // #400: it measured weaker than playing without it.
+    for level in [CpuLevel::Normal, CpuLevel::Strong] {
+        let config = CpuConfig::new(level, CpuPersonality::Balanced);
+        assert!(!config.uses(HeuristicGroup::KeepSafeTile), "{level:?}");
+        let on = config.with_group(HeuristicGroup::KeepSafeTile);
+        assert!(on.uses(HeuristicGroup::KeepSafeTile), "{level:?}");
+        assert!(
+            !on.without_heuristics().uses(HeuristicGroup::KeepSafeTile),
+            "{level:?}"
+        );
+    }
+}
+
+#[test]
+fn test_safe_tile_grade() {
+    // #400: South's view; East and West discarded West and 5m, North 5m.
+    let mut state = CpuGameState::new();
+    state.my_seat_wind = Wind::South;
+    state.my_hand = tiles(&[Tile::Z3, Tile::Z1, Tile::Z1, Tile::Z5, Tile::M5]);
+    state.all_discards[0] = tiles(&[Tile::Z3, Tile::M5]);
+    state.all_discards[2] = tiles(&[Tile::Z3, Tile::M5, Tile::Z5]);
+    state.all_discards[3] = tiles(&[Tile::M5]);
+    let grade = |state: &CpuGameState, tile: u32| {
+        safe_tile_grade(state, &state.visible_tile_counts(), Tile::new(tile))
+    };
+
+    // Genbutsu against everyone, suit tile or not.
+    assert_eq!(grade(&state, Tile::M5), Some(1));
+    // West: our copy and two discards. East: our pair. White: ours and one.
+    assert_eq!(grade(&state, Tile::Z3), Some(2));
+    assert_eq!(grade(&state, Tile::Z1), Some(3));
+    assert_eq!(grade(&state, Tile::Z5), Some(3));
+    // A lone honour nobody has shown, and a suit tile only some discarded.
+    assert_eq!(grade(&state, Tile::Z7), None);
+    state.all_discards[3].clear();
+    assert_eq!(grade(&state, Tile::M5), None);
+}
+
+#[test]
+fn test_keep_safe_tile_penalty_guards_only_the_last_one() {
+    // #400: two steps from tenpai, West (three visible) is the only safe
+    // tile.
+    let hand = [
+        Tile::M2,
+        Tile::M3,
+        Tile::M4,
+        Tile::P3,
+        Tile::P4,
+        Tile::P6,
+        Tile::P7,
+        Tile::S5,
+        Tile::S6,
+        Tile::M7,
+        Tile::M7,
+        Tile::S1,
+        Tile::Z3,
+    ];
+    let mut state = CpuGameState::new();
+    state.my_seat_wind = Wind::South;
+    state.my_hand = tiles(&hand);
+    state.my_drawn = Some(Tile::new(Tile::S9));
+    state.all_discards[0] = tiles(&[Tile::Z3]);
+    state.all_discards[2] = tiles(&[Tile::Z3]);
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    let rest_without = |tile: u32| {
+        let mut rest: Vec<u32> = hand.to_vec();
+        rest.push(Tile::S9);
+        let pos = rest.iter().position(|&t| t == tile).unwrap();
+        rest.remove(pos);
+        rest
+    };
+    let penalty = |state: &CpuGameState, tile: u32, ctx_attacking: bool| {
+        let ctx = DiscardContext {
+            state,
+            config: &config,
+            attacking: ctx_attacking,
+        };
+        keep_safe_tile_penalty(&ctx, &candidate_from(&rest_without(tile), tile, 1.0))
+    };
+
+    assert_eq!(penalty(&state, Tile::Z3, true), -KEEP_SAFE_TILE_PENALTY);
+    assert_eq!(penalty(&state, Tile::S1, true), 0.0);
+    // Folding is the defense's business.
+    assert_eq!(penalty(&state, Tile::Z3, false), 0.0);
+
+    // A second safe tile (1s as genbutsu against everyone) may go.
+    let mut two_safe = state.clone();
+    two_safe.all_discards[0].push(Tile::new(Tile::S1));
+    two_safe.all_discards[2].push(Tile::new(Tile::S1));
+    two_safe.all_discards[3] = tiles(&[Tile::S1]);
+    assert_eq!(penalty(&two_safe, Tile::Z3, true), 0.0);
+
+    // Once a riichi shows, keeping it for later is moot.
+    let mut riichi = state.clone();
+    riichi.player_riichi[3] = true;
+    assert_eq!(penalty(&riichi, Tile::Z3, true), 0.0);
+}
+
+#[test]
+fn test_keep_safe_tile_gives_way_to_tenpai() {
+    // #400: discarding the safe tile reaches tenpai, so it goes.
+    let mut state = CpuGameState::new();
+    state.my_seat_wind = Wind::South;
+    state.all_discards[0] = tiles(&[Tile::Z3]);
+    state.all_discards[2] = tiles(&[Tile::Z3]);
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    let tenpai_after = [
+        Tile::M2,
+        Tile::M3,
+        Tile::M4,
+        Tile::P3,
+        Tile::P4,
+        Tile::P5,
+        Tile::P6,
+        Tile::P7,
+        Tile::S5,
+        Tile::S6,
+        Tile::S7,
+        Tile::M7,
+        Tile::M7,
+    ];
+    state.my_hand = tiles(&tenpai_after);
+    state.my_drawn = Some(Tile::new(Tile::Z3));
+    let candidate = candidate_from(&tenpai_after, Tile::Z3, 1.0);
+    assert!(candidate.shanten.is_ready());
+    assert_eq!(
+        keep_safe_tile_penalty(&attack_ctx(&state, &config), &candidate),
+        0.0
+    );
 }

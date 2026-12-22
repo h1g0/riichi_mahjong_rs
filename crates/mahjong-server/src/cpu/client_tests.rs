@@ -2704,6 +2704,46 @@ fn test_wider_call_style_takes_a_pon_for_more_tiles() {
     assert!(pons(balanced.with_call_style(CallStyle::Wider)));
 }
 
+#[test]
+fn test_keeps_the_last_safe_tile_while_building() {
+    // #400: two steps from tenpai with isolated 1s, 9s and West, which
+    // shows three copies. Without the group West goes first (#147); with
+    // it a terminal goes and West stays for a riichi to come. The group is
+    // off by default.
+    let hand = types(&[
+        Tile::M2,
+        Tile::M3,
+        Tile::M4,
+        Tile::P3,
+        Tile::P4,
+        Tile::P6,
+        Tile::P7,
+        Tile::S5,
+        Tile::S6,
+        Tile::M7,
+        Tile::M7,
+        Tile::S1,
+        Tile::Z3,
+    ]);
+    let discard = |config: CpuConfig| {
+        let mut client = CpuClient::new(config);
+        client.handle_event(&game_started_event(Wind::South, hand.clone()));
+        client.state.all_discards[0] = types(&[Tile::Z3]);
+        client.state.all_discards[2] = types(&[Tile::Z3]);
+        let action = draw_mid_hand(&mut client, Tile::S9);
+        thrown_tile(&action, Tile::S9)
+    };
+    for level in [CpuLevel::Normal, CpuLevel::Strong] {
+        let config = CpuConfig::new(level, CpuPersonality::Balanced);
+        assert_eq!(discard(config.clone()), Some(Tile::Z3), "{level:?}");
+        let thrown = discard(config.with_group(HeuristicGroup::KeepSafeTile));
+        assert!(
+            thrown.is_some_and(|t| t == Tile::S1 || t == Tile::S9),
+            "{level:?}: {thrown:?}"
+        );
+    }
+}
+
 // --- Yaku at call (#404) ---
 
 #[test]

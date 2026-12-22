@@ -174,6 +174,19 @@ cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 N
 cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 --base Mawashi Keishiki
 ```
 
+外した CPU より弱くなったグループは、既定で無効にしてコードに残せます。周りの
+ロジックが変わったときに測り直すためです。`HeuristicGroup::OFF_BY_DEFAULT` に
+加えて、計測値と issue 番号をコメントに書き、グループの doc コメントには既定で
+無効であることを書いてください。テストは、`CpuConfig::with_group` で有効にした
+状態と、既定の CPU で無効になっていることの両方を書きます。このグループは
+`CpuConfig::allows_base_play` で元のロジックを止めてはいけません。止めると、既定の
+CPU がその打ち方をしなくなるためです。計測では `on=<グループ>` で有効にできるので、
+次のようにすると、ほかのグループと同じ符号で測れます。
+
+```sh
+cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 --base on=KeepSafeTile KeepSafeTile
+```
+
 グループ名の代わりに `calls=<鳴き方>` を書くと、性格のほかの値はそのままで、
 鳴き方だけを変えられます。`closed` は一切鳴かず、`value` は役牌のポンだけをし、
 `closer` は向聴数が下がる鳴きをすべてし、`wider` は向聴数が同じでも受け入れが
@@ -197,7 +210,8 @@ cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 y
 もう 1 つの example は、グループごとに、判断に関わった回数（`applied`）と、
 外すと判断が変わる回数（`changed`）を数えます。一度も関わらないグループは出番が
 なく、よく関わるのに判断をあまり変えないグループはほかのロジックと重なっています。
-そのため、差が 0 に近くても、それだけでは効いていないとは言えません。
+そのため、差が 0 に近くても、それだけでは効いていないとは言えません。既定で無効の
+グループは数えません。
 
 ```sh
 cargo run -p mahjong-server --release --example heuristic_probe -- 200 11 8

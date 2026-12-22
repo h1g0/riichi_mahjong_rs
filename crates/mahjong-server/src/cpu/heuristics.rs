@@ -36,7 +36,9 @@ macro_rules! heuristic_groups {
         /// Used for leave-one-out measurements: a CPU missing one group
         /// plays against the full CPU, and the difference in results is that
         /// group's contribution. Behaviour gated only by
-        /// [`CpuConfig::heuristics_enabled`] belongs to no group.
+        /// [`CpuConfig::heuristics_enabled`] belongs to no group. A group in
+        /// [`HeuristicGroup::OFF_BY_DEFAULT`] starts off, and
+        /// [`CpuConfig::with_group`] switches it on.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum HeuristicGroup {
             $($(#[$doc])* $name,)*
@@ -139,6 +141,27 @@ heuristic_groups! {
     /// Final-round gaps, being far behind, the dealer seat and the stakes on
     /// the table (#187, #189-#191).
     ScoreSituation,
+    // The groups below are off by default; see `OFF_BY_DEFAULT`.
+    /// Keep one safe tile until tenpai, for the first discard after a
+    /// riichi (#400). Off by default.
+    KeepSafeTile,
+}
+
+impl HeuristicGroup {
+    /// Groups that [`CpuConfig::new`] switches off. Each played weaker than
+    /// the same CPU without it, and stays so that it can be measured again,
+    /// switched on with [`CpuConfig::with_group`], once the logic around it
+    /// changes.
+    ///
+    /// None of them may gate base logic through
+    /// [`CpuConfig::allows_base_play`], or the default CPU would lose that
+    /// play.
+    pub const OFF_BY_DEFAULT: &'static [HeuristicGroup] = &[
+        // #400: 0.032 ± 0.018 worse in average placement, and 496 ± 163
+        // points a game fewer, than without it (2,000 duplicate pairs). It
+        // dealt in 0.7 points less often but won 1.5 points less often.
+        HeuristicGroup::KeepSafeTile,
+    ];
 }
 
 // The disabled groups are kept as a `u64` bit mask in `CpuConfig`.
@@ -258,6 +281,13 @@ pub const DISCARD_HEURISTICS: &[DiscardHeuristic] = &[
         min_level: CpuLevel::Normal,
         group: HeuristicGroup::PushSafety,
         apply: push_safety_bonus,
+    },
+    // #400: keep one safe tile until tenpai (normal+, off by default).
+    DiscardHeuristic {
+        name: "keep-safe-tile",
+        min_level: CpuLevel::Normal,
+        group: HeuristicGroup::KeepSafeTile,
+        apply: keep_safe_tile_penalty,
     },
     // #404: an open hand keeps the tiles of its straight-type yaku, with
     // YakuCallStyle::Broad (normal+).
@@ -501,6 +531,64 @@ fn push_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
         return 0.0;
     }
     c.safety * PUSH_SAFETY_WEIGHT
+}
+
+/// Penalty for discarding the hand's last safe tile before tenpai (#400):
+/// more than the #147 bonus for an isolated honour and most acceptance
+/// differences, less than a shanten step.
+const KEEP_SAFE_TILE_PENALTY: f64 = 60.0;
+
+/// #400: how sure `tile` is to be safe against every opponent before any
+/// threat shows. Grade 1: genbutsu against everyone, or an honour with all
+/// four copies visible. Grade 2: an honour with three visible, which only
+/// a single wait or Thirteen Orphans can hit. Grade 3: an honour with two
+/// visible. Our own copies count as visible; `visible` is
+/// [`CpuGameState::visible_tile_counts`].
+pub(crate) fn safe_tile_grade(state: &CpuGameState, visible: &[u8; 34], tile: Tile) -> Option<u8> {
+    let tt = tile.get();
+    let my_idx = CpuGameState::wind_to_index(state.my_seat_wind);
+    let genbutsu_for_all = (0..state.player_count())
+        .filter(|&i| i != my_idx)
+        .all(|i| state.all_discards[i].iter().any(|d| d.get() == tt));
+    if genbutsu_for_all {
+        return Some(1);
+    }
+    if tt < 27 {
+        return None;
+    }
+    match visible[tt as usize] {
+        4.. => Some(1),
+        3 => Some(2),
+        2 => Some(3),
+        _ => None,
+    }
+}
+
+/// #400: while building a hand with no threat shown, keep its last safe
+/// tile, so that a riichi still finds one to discard. A discard that
+/// reaches tenpai goes ahead, and a second safe tile may go.
+fn keep_safe_tile_penalty(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
+    let state = ctx.state;
+    if !ctx.attacking || c.shanten.as_i32() < 1 {
+        return 0.0;
+    }
+    let visible = state.visible_tile_counts();
+    if safe_tile_grade(state, &visible, c.tile).is_none() || defense::any_threat(state, ctx.config)
+    {
+        return 0.0;
+    }
+    let mut rest = state.my_hand.clone();
+    rest.extend(state.my_drawn);
+    if let Some(pos) = rest.iter().position(|t| t.get() == c.tile.get()) {
+        rest.remove(pos);
+    }
+    if rest
+        .iter()
+        .any(|&t| safe_tile_grade(state, &visible, t).is_some())
+    {
+        return 0.0;
+    }
+    -KEEP_SAFE_TILE_PENALTY
 }
 
 /// Penalty for feeding a live honour to yakuman signs: three shanten

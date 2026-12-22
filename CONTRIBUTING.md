@@ -174,6 +174,20 @@ either one alone shows little even when the play matters. Measure them together
 cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 --base Mawashi Keishiki
 ```
 
+A group that plays weaker than the CPU without it can stay in the code,
+switched off by default, so that it can be measured again when the logic around
+it changes. List it in `HeuristicGroup::OFF_BY_DEFAULT` with the measurement
+and the issue number in a comment, say in its doc comment that it is off by
+default, and test it switched on with `CpuConfig::with_group` as well as off in
+the default CPU. Such a group must not stop base logic through
+`CpuConfig::allows_base_play`, or the default CPU would lose that play. In the
+measurement, `on=<group>` switches it on, so this measures it with the same
+sign as the other groups:
+
+```sh
+cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 --base on=KeepSafeTile KeepSafeTile
+```
+
 In place of a group, `calls=<style>` changes only how a CPU calls and keeps the
 rest of its personality: `closed` never calls, `value` makes only value-honour
 pons, `closer` makes every call that brings tenpai closer, and `wider` also
@@ -200,7 +214,8 @@ A second example counts, for each group, the decisions it has a say in
 (`applied`) and the decisions that switching it off changes (`changed`). A
 group that never applies had no chance; one that applies often but changes
 little overlaps other logic. A difference near zero therefore does not by
-itself show that a group is useless:
+itself show that a group is useless. Groups that are off by default are left
+out:
 
 ```sh
 cargo run -p mahjong-server --release --example heuristic_probe -- 200 11 8
