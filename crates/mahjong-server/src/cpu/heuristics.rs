@@ -230,7 +230,8 @@ impl HeuristicGroup {
         // placement and 76 ± 33 points a game fewer.
         HeuristicGroup::DamaTier,
         // #454: +0.004 ± 0.008 in average placement, and 78 ± 66 points a
-        // game more, than without it (2,000 pairs). Each dora draw counted
+        // game more, than without it (2,000 pairs); 0.006 ± 0.008 worse
+        // and 17 ± 60 points more on another seed. Each dora draw counted
         // a tenth of a tile, a tie-break only, it was 0.003 ± 0.004 worse
         // and 6 ± 37 points fewer; counted three tiles, 0.004 ± 0.010
         // worse and 32 ± 86 points more. Wins were worth 9 to 31 points
