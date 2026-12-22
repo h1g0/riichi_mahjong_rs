@@ -881,6 +881,7 @@ impl CpuClient {
             return None;
         }
 
+        let mut taken = Vec::new();
         for &opt in options {
             let widens = || {
                 style == Some(CallStyle::Wider)
@@ -899,12 +900,28 @@ impl CpuClient {
                     || self.config.personality == CpuPersonality::Speedy
                     || params.call_aggressiveness >= 0.5
                 {
-                    return Some(opt);
+                    if !(self.config.level >= CpuLevel::Normal
+                        && self.config.uses(HeuristicGroup::LiveTileCalls))
+                    {
+                        return Some(opt);
+                    }
+                    taken.push(opt);
                 }
             }
         }
 
-        None
+        // #402: of several chis, take the one that leaves the most tiles
+        // to draw; otherwise the first.
+        if taken.len() >= 2 && self.config.applies(HeuristicGroup::LiveTileCalls) {
+            // Reversed, so that a tie goes to the earlier option.
+            return taken.into_iter().rev().max_by_key(|&opt| {
+                heuristics::hand_after_chi(&self.state, called_tile, opt)
+                    .map_or(0, |(hand, melds)| {
+                        heuristics::acceptance_after_call(&self.state, &hand, &melds)
+                    })
+            });
+        }
+        taken.first().copied()
     }
 
     /// Whether a pon would bring the hand closer to tenpai.
