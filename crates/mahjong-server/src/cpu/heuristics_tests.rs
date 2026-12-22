@@ -4256,3 +4256,109 @@ fn test_tegawari_strong_waits_on_an_early_bad_shape_with_many_upgrades() {
         RiichiJudgement::Declare
     );
 }
+
+/// The riichi verdict of a Strong CPU that answers riichi in `style`.
+fn chase_judgement(state: &CpuGameState, style: ChaseRiichiStyle) -> RiichiJudgement {
+    let config =
+        CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced).with_chase_riichi(style);
+    judge_riichi(
+        &CallContext {
+            state,
+            config: &config,
+        },
+        None,
+    )
+}
+
+/// `hand` with `drawn` to discard, after South's riichi.
+fn chase_state(hand: &[u32], drawn: u32) -> CpuGameState {
+    let mut state = riichi_state(hand, drawn);
+    state.player_riichi[1] = true;
+    state
+}
+
+#[test]
+fn test_chase_riichi_styles_after_an_opponent_riichi() {
+    use ChaseRiichiStyle as S;
+    use RiichiJudgement::{Damaten, Declare};
+    // Tanyao and pinfu waiting on 3m/6m: a good shape, 3 han with riichi.
+    let good = chase_state(&GOOD_SHAPE_TENPAI, Tile::Z3);
+    // Tanyao alone on a closed 7m wait.
+    let bad = chase_state(&CHEAP_KANCHAN_TENPAI, Tile::Z3);
+    // Two dora on the 8s pair: 4 han 30 fu, a mangan by rounding up even
+    // without riichi.
+    let mut mangan = good.clone();
+    mangan.dora_indicators = vec![Tile::new(Tile::S7)];
+
+    let cases = [
+        (S::Always, [Declare, Declare, Declare]),
+        (S::Damaten, [Damaten, Damaten, Damaten]),
+        (S::Mangan, [Damaten, Damaten, Declare]),
+        (S::GoodShape, [Declare, Damaten, Declare]),
+        (S::GoodShapeOrMangan, [Declare, Damaten, Declare]),
+        // Equal scores: neither first nor last alone.
+        (S::NotTop, [Declare, Declare, Declare]),
+        (S::Last, [Damaten, Damaten, Damaten]),
+    ];
+    for (style, expected) in cases {
+        let got = [&good, &bad, &mangan].map(|state| chase_judgement(state, style));
+        assert_eq!(got, expected, "{style:?}");
+    }
+}
+
+#[test]
+fn test_chase_riichi_reads_first_and_last_place() {
+    let mut state = chase_state(&GOOD_SHAPE_TENPAI, Tile::Z3);
+    state.scores = [30000, 25000, 25000, 20000];
+    assert_eq!(
+        chase_judgement(&state, ChaseRiichiStyle::NotTop),
+        RiichiJudgement::Damaten
+    );
+    assert_eq!(
+        chase_judgement(&state, ChaseRiichiStyle::Last),
+        RiichiJudgement::Damaten
+    );
+    state.scores = [18000, 25000, 25000, 32000];
+    assert_eq!(
+        chase_judgement(&state, ChaseRiichiStyle::NotTop),
+        RiichiJudgement::Declare
+    );
+    assert_eq!(
+        chase_judgement(&state, ChaseRiichiStyle::Last),
+        RiichiJudgement::Declare
+    );
+}
+
+#[test]
+fn test_chase_riichi_keeps_the_yakuless_and_dead_wait_rules() {
+    // A yakuless hand still declares (#168), even in the damaten style.
+    let yakuless = chase_state(&NO_YAKU_TENPAI, Tile::Z1);
+    assert_eq!(
+        chase_judgement(&yakuless, ChaseRiichiStyle::Damaten),
+        RiichiJudgement::Declare
+    );
+    // With every 7m visible, nothing is left to win on (#419).
+    let mut dead = chase_state(&CHEAP_KANCHAN_TENPAI, Tile::Z3);
+    dead.all_discards[2] = tiles(&[Tile::M7, Tile::M7, Tile::M7, Tile::M7]);
+    assert_eq!(
+        chase_judgement(&dead, ChaseRiichiStyle::Always),
+        RiichiJudgement::Damaten
+    );
+}
+
+#[test]
+fn test_chase_riichi_waits_for_an_opponent_riichi() {
+    // Without an opponent's riichi, the style changes nothing.
+    let state = riichi_state(&CHEAP_KANCHAN_TENPAI, Tile::Z3);
+    let default = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let expected = judge_riichi(
+        &CallContext {
+            state: &state,
+            config: &default,
+        },
+        None,
+    );
+    for style in [ChaseRiichiStyle::Always, ChaseRiichiStyle::Damaten] {
+        assert_eq!(chase_judgement(&state, style), expected, "{style:?}");
+    }
+}

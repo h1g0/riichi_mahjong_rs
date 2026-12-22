@@ -20,7 +20,7 @@ use mahjong_core::tile::{Tile, TileType, Wind, dora_indicator_to_dora_in};
 use mahjong_core::winning_hand::name::Form;
 
 use super::aim::{aimed_form, call_keeps_aim, yaku_aim_penalty};
-use super::client::{CpuConfig, CpuLevel, YakuCallStyle, is_yakuhai};
+use super::client::{ChaseRiichiStyle, CpuConfig, CpuLevel, YakuCallStyle, is_yakuhai};
 use super::defense::{self, ORPHAN_TYPES};
 use super::evaluator::{
     DiscardCandidate, count_acceptance, count_dora, estimate_hand_value, get_yakuhai_types,
@@ -2215,6 +2215,21 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
         return RiichiJudgement::Declare;
     }
 
+    let my_idx = CpuGameState::wind_to_index(ctx.state.my_seat_wind);
+    let opponent_riichi = ctx
+        .state
+        .player_riichi
+        .iter()
+        .enumerate()
+        .any(|(i, &r)| i != my_idx && r);
+
+    // #453: after an opponent's riichi, a chasing-riichi style alone
+    // decides.
+    if opponent_riichi && let Some(style) = ctx.config.chase_riichi {
+        let mangan = || mangan_with_riichi(ctx.state, &remaining, &melds, &waits);
+        return chase_riichi(ctx.state, style, wait_count >= 6, mangan);
+    }
+
     // #428: in the final hand, the placement a win reaches decides. `uses`
     // comes first, as the estimate scores every wait twice.
     if ctx.config.level >= CpuLevel::Normal
@@ -2236,14 +2251,6 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
     {
         return RiichiJudgement::Damaten;
     }
-
-    let my_idx = CpuGameState::wind_to_index(ctx.state.my_seat_wind);
-    let opponent_riichi = ctx
-        .state
-        .player_riichi
-        .iter()
-        .enumerate()
-        .any(|(i, &r)| i != my_idx && r);
 
     // #169: an uncontested good shape declares for value.
     if wait_count >= 6 && !opponent_riichi && ctx.config.applies(HeuristicGroup::GoodShapeRiichi) {
@@ -2321,18 +2328,63 @@ const MANGAN_BASE_POINTS: u32 = 2000;
 /// ron, so the fu stay. Base points rather than [`ScoreRank`] decide,
 /// since without mangan rounding up 4 han 40 fu is still a capped mangan.
 fn riichi_adds_no_tier(state: &CpuGameState, ron: &RonEstimate) -> bool {
-    let base = |han| {
-        let rank = determine_rank_with_rules(
-            han,
-            ron.fu,
-            ron.yakuman_ron.is_some(),
-            state.counted_yakuman,
-            state.kiriage_mangan,
-        );
-        calculate_base_points(han, ron.fu, rank)
+    let damaten = ron_base_points(state, ron, ron.han);
+    damaten >= MANGAN_BASE_POINTS && ron_base_points(state, ron, ron.han + 1) == damaten
+}
+
+/// Base points of `ron` counted at `han`, under the table's rules.
+fn ron_base_points(state: &CpuGameState, ron: &RonEstimate, han: u32) -> u32 {
+    let rank = determine_rank_with_rules(
+        han,
+        ron.fu,
+        ron.yakuman_ron.is_some(),
+        state.counted_yakuman,
+        state.kiriage_mangan,
+    );
+    calculate_base_points(han, ron.fu, rank)
+}
+
+/// Whether, with riichi, a ron on every wait is mangan or better.
+fn mangan_with_riichi(
+    state: &CpuGameState,
+    remaining: &[Tile],
+    melds: &[Meld],
+    waits: &[TileType],
+) -> bool {
+    waits.iter().all(|&wait| {
+        estimate_ron(state, remaining, melds, wait, true)
+            .is_some_and(|ron| ron_base_points(state, &ron, ron.han) >= MANGAN_BASE_POINTS)
+    })
+}
+
+/// The chasing-riichi verdict of `style` for a closed tenpai with a yaku.
+/// First and last place count only when held alone, so that equal scores
+/// at the start are neither.
+fn chase_riichi(
+    state: &CpuGameState,
+    style: ChaseRiichiStyle,
+    good_shape: bool,
+    mangan: impl Fn() -> bool,
+) -> RiichiJudgement {
+    let sole_last = || {
+        let my = state.my_score();
+        let my_idx = CpuGameState::wind_to_index(state.my_seat_wind);
+        (0..state.player_count()).all(|i| i == my_idx || state.scores[i] > my)
     };
-    let damaten = base(ron.han);
-    damaten >= MANGAN_BASE_POINTS && base(ron.han + 1) == damaten
+    let declare = match style {
+        ChaseRiichiStyle::Always => true,
+        ChaseRiichiStyle::Damaten => false,
+        ChaseRiichiStyle::Mangan => mangan(),
+        ChaseRiichiStyle::NotTop => state.lead_over_next() <= 0,
+        ChaseRiichiStyle::Last => sole_last(),
+        ChaseRiichiStyle::GoodShape => good_shape,
+        ChaseRiichiStyle::GoodShapeOrMangan => good_shape || mangan(),
+    };
+    if declare {
+        RiichiJudgement::Declare
+    } else {
+        RiichiJudgement::Damaten
+    }
 }
 
 /// Live upgrade draws at or above which an early bad-shape tenpai waits a

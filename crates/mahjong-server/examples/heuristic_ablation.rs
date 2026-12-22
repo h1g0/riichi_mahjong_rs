@@ -43,14 +43,17 @@ use std::process::ExitCode;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use mahjong_server::cpu::client::{CallStyle, CpuConfig, CpuLevel, CpuPersonality, YakuCallStyle};
+use mahjong_server::cpu::client::{
+    CallStyle, ChaseRiichiStyle, CpuConfig, CpuLevel, CpuPersonality, YakuCallStyle,
+};
 use mahjong_server::cpu::heuristics::HeuristicGroup;
 use mahjong_server::simulation::{CpuStats, SimulationConfig, SimulationStats, run_simulation};
 use mahjong_server::table::GameSettings;
 
 const USAGE: &str = "usage: heuristic_ablation <pairs> <seed> <threads> [--base <groups>] <groups>...\n\
 groups: aa, all, or HeuristicGroup names, on=<HeuristicGroup>,\n\
-calls=<closed|value|closer|wider> and yaku=<settled|kuitan|prospect|broad> joined with +";
+calls=<closed|value|closer|wider>, yaku=<settled|kuitan|prospect|broad> and\n\
+chase=<always|damaten|mangan|not-top|last|good-shape|shape-or-mangan> joined with +";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -143,6 +146,7 @@ enum Change {
     With(HeuristicGroup),
     Calls(CallStyle),
     Yaku(YakuCallStyle),
+    Chase(ChaseRiichiStyle),
 }
 
 /// The changes named in `spec`, joined with `+`, or `None` if any is
@@ -170,6 +174,19 @@ fn parse_changes(spec: &str) -> Option<Vec<Change>> {
                 }
                 .map(Change::Yaku);
             }
+            if let Some(style) = name.strip_prefix("chase=") {
+                return match style {
+                    "always" => Some(ChaseRiichiStyle::Always),
+                    "damaten" => Some(ChaseRiichiStyle::Damaten),
+                    "mangan" => Some(ChaseRiichiStyle::Mangan),
+                    "not-top" => Some(ChaseRiichiStyle::NotTop),
+                    "last" => Some(ChaseRiichiStyle::Last),
+                    "good-shape" => Some(ChaseRiichiStyle::GoodShape),
+                    "shape-or-mangan" => Some(ChaseRiichiStyle::GoodShapeOrMangan),
+                    _ => None,
+                }
+                .map(Change::Chase);
+            }
             if let Some(group) = name.strip_prefix("on=") {
                 return find_group(group).map(Change::With);
             }
@@ -192,6 +209,7 @@ fn apply_changes(config: CpuConfig, changes: &[Change]) -> CpuConfig {
         Change::With(group) => config.with_group(group),
         Change::Calls(style) => config.with_call_style(style),
         Change::Yaku(style) => config.with_yaku_calls(style),
+        Change::Chase(style) => config.with_chase_riichi(style),
     })
 }
 
