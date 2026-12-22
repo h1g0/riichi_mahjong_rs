@@ -13,7 +13,7 @@ use mahjong_core::hand_info::hand_analyzer::{
 use mahjong_core::hand_info::meld::{Meld, MeldFrom, MeldType};
 use mahjong_core::hand_info::status::Status;
 use mahjong_core::scoring::score::{
-    ScoreRank, calculate_base_points, calculate_score, determine_rank, round_up_to_100,
+    ScoreRank, calculate_base_points, calculate_score, determine_rank_with_rules, round_up_to_100,
 };
 use mahjong_core::settings::Settings;
 use mahjong_core::tile::{Tile, TileType, Wind, dora_indicator_to_dora_in};
@@ -168,6 +168,10 @@ heuristic_groups! {
     /// Keep seven pairs or Thirteen Orphans for the rest of the hand once
     /// the route choice picks one (#401, strong+). Off by default.
     FormAim,
+    /// In #170's damaten rule, stay closed when riichi's extra han would
+    /// not raise a mangan-or-better hand's tier, rather than from five han
+    /// up (#399). Off by default.
+    DamaTier,
 }
 
 impl HeuristicGroup {
@@ -215,6 +219,8 @@ impl HeuristicGroup {
         // 0.014 worse on another seed. It won 0.8 points less often, with
         // fewer calls.
         HeuristicGroup::FormAim,
+        // #399: not measured yet.
+        HeuristicGroup::DamaTier,
     ];
 }
 
@@ -2144,7 +2150,8 @@ pub enum RiichiJudgement {
 /// - #168 (weak+): a yakuless closed tenpai declares — without riichi it
 ///   cannot win at all;
 /// - #170 (normal+): when every wait is mangan-class even damaten,
-///   stay damaten;
+///   stay damaten; with [`HeuristicGroup::DamaTier`], only when riichi
+///   would not raise the tier either (#399);
 /// - #169 (weak+): an uncontested good-shape tenpai (6+ waits left)
 ///   declares;
 /// - #171 (normal+): a cheap bad-shape riichi goes in early uncontested
@@ -2182,9 +2189,13 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
         .map(|&t| 4u32.saturating_sub(visible[t as usize] as u32))
         .sum();
 
-    let values: Vec<Option<u32>> = waits
+    let estimates: Vec<Option<RonEstimate>> = waits
         .iter()
-        .map(|&w| estimate_ron_han(ctx.state, &remaining, &melds, w))
+        .map(|&w| estimate_ron(ctx.state, &remaining, &melds, w, false))
+        .collect();
+    let values: Vec<Option<u32>> = estimates
+        .iter()
+        .map(|ron| ron.as_ref().map(|ron| ron.han))
         .collect();
 
     // #419: riichi would only pay the deposit and lock the hand.
@@ -2214,7 +2225,7 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
     // and deal-in risk and stay easy to win off discards. When far
     // behind, growing the hand matters more, so declare instead (#189).
     if ctx.config.level >= CpuLevel::Normal
-        && values.iter().all(|v| matches!(v, Some(han) if *han >= 5))
+        && damaten_for_value(ctx, &estimates)
         && !(is_far_behind(ctx.state) && ctx.config.applies(HeuristicGroup::ScoreSituation))
         && ctx.config.applies(HeuristicGroup::DamaMangan)
     {
@@ -2266,6 +2277,46 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
     }
 
     RiichiJudgement::Neutral
+}
+
+/// #170's value condition: every wait is worth five han or more without
+/// riichi. With [`HeuristicGroup::DamaTier`] it is instead every wait
+/// mangan or better that riichi's extra han would leave in its tier
+/// (#399): riichi then gains only through ura dora, ippatsu and the like,
+/// while five han would give up a sure haneman.
+fn damaten_for_value(ctx: &CallContext, estimates: &[Option<RonEstimate>]) -> bool {
+    if ctx.config.uses(HeuristicGroup::DamaTier) {
+        estimates.iter().all(|ron| {
+            ron.as_ref()
+                .is_some_and(|ron| riichi_adds_no_tier(ctx.state, ron))
+        }) && ctx.config.applies(HeuristicGroup::DamaTier)
+    } else {
+        estimates
+            .iter()
+            .all(|ron| ron.as_ref().is_some_and(|ron| ron.han >= 5))
+    }
+}
+
+/// Base points of a mangan, the least a hand counts as mangan or better at.
+const MANGAN_BASE_POINTS: u32 = 2000;
+
+/// Whether a damaten ron is worth mangan or more and riichi's one han
+/// would not raise its base points (#399). Riichi adds no fu to a closed
+/// ron, so the fu stay. Base points rather than [`ScoreRank`] decide,
+/// since without kiriage mangan 4 han 40 fu is still a capped mangan.
+fn riichi_adds_no_tier(state: &CpuGameState, ron: &RonEstimate) -> bool {
+    let base = |han| {
+        let rank = determine_rank_with_rules(
+            han,
+            ron.fu,
+            ron.yakuman_ron.is_some(),
+            state.counted_yakuman,
+            state.kiriage_mangan,
+        );
+        calculate_base_points(han, ron.fu, rank)
+    };
+    let damaten = base(ron.han);
+    damaten >= MANGAN_BASE_POINTS && base(ron.han + 1) == damaten
 }
 
 /// Live upgrade draws at or above which an early bad-shape tenpai waits a
@@ -2398,7 +2449,13 @@ pub(crate) fn estimate_ron_points(
     if let Some(points) = ron.yakuman_ron {
         return Some(points as i32);
     }
-    let rank = determine_rank(ron.han, ron.fu, false);
+    let rank = determine_rank_with_rules(
+        ron.han,
+        ron.fu,
+        false,
+        state.counted_yakuman,
+        state.kiriage_mangan,
+    );
     let base = calculate_base_points(ron.han, ron.fu, rank);
     let multiplier = if state.my_seat_wind == Wind::East {
         6
@@ -2448,6 +2505,8 @@ fn estimate_ron(
         three_player: state.three_player,
         nuki_dora: state.nuki_dora,
         double_yakuman: state.double_yakuman,
+        kiriage_mangan: state.kiriage_mangan,
+        counted_yakuman: state.counted_yakuman,
         ..Settings::new()
     };
     let result = calculate_score(&analyzer, &hand, &status, &settings)
