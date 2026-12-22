@@ -2703,3 +2703,175 @@ fn test_wider_call_style_takes_a_pon_for_more_tiles() {
     assert!(!pons(balanced.clone().with_call_style(CallStyle::Closer)));
     assert!(pons(balanced.with_call_style(CallStyle::Wider)));
 }
+
+// --- Yaku at call (#404) ---
+
+#[test]
+fn test_broad_yaku_calls_chi_for_a_straight() {
+    // Review of #443: the 3m chi keeps a Pure Straight short of one 9m,
+    // but the call gate measured the hand only by the routes of #414 and
+    // passed before the broad style was asked.
+    let hand = types(&[
+        Tile::M1,
+        Tile::M2,
+        Tile::M4,
+        Tile::M5,
+        Tile::M6,
+        Tile::M7,
+        Tile::M8,
+        Tile::P2,
+        Tile::P2,
+        Tile::P7,
+        Tile::S5,
+        Tile::S6,
+        Tile::Z3,
+    ]);
+    let chi = |yaku_calls: Option<YakuCallStyle>| {
+        let mut config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+        config.yaku_calls = yaku_calls;
+        let mut client = CpuClient::new(config);
+        client.handle_event(&game_started_event(Wind::South, hand.clone()));
+        let action = client.handle_event(&ServerEvent::CallAvailable {
+            tile: Tile::new(Tile::M3),
+            discarder: Wind::East,
+            calls: vec![AvailableCall::Chi {
+                options: vec![[Tile::new(Tile::M1), Tile::new(Tile::M2)]],
+            }],
+        });
+        matches!(action, Some(ClientAction::Chi { .. }))
+    };
+
+    assert!(chi(Some(YakuCallStyle::Broad)), "straight");
+    assert!(!chi(Some(YakuCallStyle::Prospect)));
+    assert!(!chi(None));
+}
+
+#[test]
+fn test_broad_yaku_passes_on_a_chi_whose_fourth_meld_is_dead() {
+    // Review of #443: with every 4s and 7s visible, 56s cannot become the
+    // fourth meld, and the 3m chi leaves the Pure Straight two steps away,
+    // as far as the closed hand was.
+    let hand = types(&[
+        Tile::M1,
+        Tile::M2,
+        Tile::M4,
+        Tile::M5,
+        Tile::M6,
+        Tile::M7,
+        Tile::M8,
+        Tile::P2,
+        Tile::P2,
+        Tile::P7,
+        Tile::S5,
+        Tile::S6,
+        Tile::Z3,
+    ]);
+    let mut config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    config.yaku_calls = Some(YakuCallStyle::Broad);
+    let mut client = CpuClient::new(config);
+    client.handle_event(&game_started_event(Wind::South, hand));
+    for (player, tile) in [(Wind::West, Tile::S4), (Wind::North, Tile::S7)] {
+        for _ in 0..4 {
+            client.handle_event(&ServerEvent::TileDiscarded {
+                player,
+                tile: Tile::new(tile),
+                is_tsumogiri: true,
+                hand_index: None,
+            });
+        }
+    }
+    let action = client.handle_event(&ServerEvent::CallAvailable {
+        tile: Tile::new(Tile::M3),
+        discarder: Wind::East,
+        calls: vec![AvailableCall::Chi {
+            options: vec![[Tile::new(Tile::M1), Tile::new(Tile::M2)]],
+        }],
+    });
+    assert!(
+        !matches!(action, Some(ClientAction::Chi { .. })),
+        "{action:?}"
+    );
+}
+
+#[test]
+fn test_broad_yaku_passes_on_a_chi_whose_straight_and_fourth_meld_share_a_tile() {
+    // Review of #443: after the 3m chi, the straight lacks 9m and the
+    // second 78m needs it too, with every 6m gone. Only one 9m is left.
+    let hand = types(&[
+        Tile::M1,
+        Tile::M2,
+        Tile::M4,
+        Tile::M5,
+        Tile::M6,
+        Tile::M7,
+        Tile::M7,
+        Tile::M8,
+        Tile::M8,
+        Tile::P2,
+        Tile::P2,
+        Tile::P7,
+        Tile::Z3,
+    ]);
+    let mut config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    config.yaku_calls = Some(YakuCallStyle::Broad);
+    let mut client = CpuClient::new(config);
+    client.handle_event(&game_started_event(Wind::South, hand));
+    for (player, tile) in [(Wind::West, Tile::M6), (Wind::North, Tile::M9)] {
+        for _ in 0..3 {
+            client.handle_event(&ServerEvent::TileDiscarded {
+                player,
+                tile: Tile::new(tile),
+                is_tsumogiri: true,
+                hand_index: None,
+            });
+        }
+    }
+    let action = client.handle_event(&ServerEvent::CallAvailable {
+        tile: Tile::new(Tile::M3),
+        discarder: Wind::East,
+        calls: vec![AvailableCall::Chi {
+            options: vec![[Tile::new(Tile::M1), Tile::new(Tile::M2)]],
+        }],
+    });
+    assert!(
+        !matches!(action, Some(ClientAction::Chi { .. })),
+        "{action:?}"
+    );
+}
+
+#[test]
+fn test_broad_yaku_passes_on_a_chi_that_brings_no_winnable_hand_closer() {
+    // Review of #443: after the 3m chi, discarding West leaves a shape
+    // tenpai on 6m and 9m with no yaku, and the Pure Straight still lacks
+    // 4m and 9m. The hand is no closer to a hand it can win.
+    let hand = types(&[
+        Tile::M1,
+        Tile::M2,
+        Tile::M5,
+        Tile::M6,
+        Tile::M7,
+        Tile::M7,
+        Tile::M8,
+        Tile::P2,
+        Tile::P2,
+        Tile::S5,
+        Tile::S6,
+        Tile::S7,
+        Tile::Z3,
+    ]);
+    let mut config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    config.yaku_calls = Some(YakuCallStyle::Broad);
+    let mut client = CpuClient::new(config);
+    client.handle_event(&game_started_event(Wind::South, hand));
+    let action = client.handle_event(&ServerEvent::CallAvailable {
+        tile: Tile::new(Tile::M3),
+        discarder: Wind::East,
+        calls: vec![AvailableCall::Chi {
+            options: vec![[Tile::new(Tile::M1), Tile::new(Tile::M2)]],
+        }],
+    });
+    assert!(
+        !matches!(action, Some(ClientAction::Chi { .. })),
+        "{action:?}"
+    );
+}

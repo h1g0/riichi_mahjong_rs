@@ -185,6 +185,15 @@ cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 -
 cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 --base calls=closer calls=closed calls=value calls=wider
 ```
 
+`yaku=<種類>` は、鳴きが頼りにしてよい役を決めます。`settled` は鳴いた時点で役が
+確定している鳴き（役牌の刻子、中張牌だけの手、染め手）だけをし、`kuitan` は
+么九牌が 2 枚まで残る喰いタンも認め、`prospect` は今と同じく役の見込みがあれば
+鳴き、`broad` は三色同順と一気通貫も見込みに数えて、鳴いた後はその牌を残します。
+
+```sh
+cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 yaku=settled yaku=kuitan yaku=broad
+```
+
 もう 1 つの example は、グループごとに、判断に関わった回数（`applied`）と、
 外すと判断が変わる回数（`changed`）を数えます。一度も関わらないグループは出番が
 なく、よく関わるのに判断をあまり変えないグループはほかのロジックと重なっています。

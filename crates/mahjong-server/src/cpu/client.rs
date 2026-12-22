@@ -115,6 +115,22 @@ pub enum CallStyle {
     Wider,
 }
 
+/// Which yaku a call may rely on, for comparing ways of playing (#404).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YakuCallStyle {
+    /// Only calls whose yaku is settled when made: a value-honour triplet,
+    /// a hand of simples only, or a flush.
+    Settled,
+    /// As `Settled`, and also All Simples with up to two terminals or
+    /// honours still to discard (#164).
+    SettledOrKuitan,
+    /// Any call with a yaku prospect (#162), as without a style.
+    Prospect,
+    /// Also Mixed Triple Sequence and Pure Straight prospects, whose tiles
+    /// the open hand then keeps.
+    Broad,
+}
+
 /// CPU configuration: level plus personality.
 #[derive(Debug, Clone)]
 pub struct CpuConfig {
@@ -132,6 +148,9 @@ pub struct CpuConfig {
     /// How the CPU calls; `None` follows the personality (#403). The call
     /// restrictions of the heuristics apply either way.
     pub call_style: Option<CallStyle>,
+    /// Which yaku a call may rely on; `None` is
+    /// [`YakuCallStyle::Prospect`] (#404).
+    pub yaku_calls: Option<YakuCallStyle>,
 }
 
 impl CpuConfig {
@@ -144,7 +163,14 @@ impl CpuConfig {
             heuristics_enabled: true,
             disabled_groups: 0,
             call_style: None,
+            yaku_calls: None,
         }
+    }
+
+    /// Returns a copy whose calls rely on yaku as `style` says (#404).
+    pub fn with_yaku_calls(mut self, style: YakuCallStyle) -> Self {
+        self.yaku_calls = Some(style);
+        self
     }
 
     /// Returns a copy that calls in `style` whatever its personality
@@ -912,16 +938,28 @@ impl CpuClient {
     /// With [`HeuristicGroup::OpenHandYaku`] active, the hand after the call
     /// is measured by the distance to a tenpai that carries a yaku, and so is
     /// the hand before it once it is open (#414). A closed hand can still win
-    /// with riichi, so its plain shanten stands.
+    /// with riichi, so its plain shanten stands. With
+    /// [`YakuCallStyle::Broad`], the distance to a Mixed Triple Sequence or
+    /// Pure Straight counts as a route to a yaku too (#404).
     fn call_reduces_shanten(&self, hand_after: &[Tile], melds_after: &[Meld]) -> bool {
         let yaku_aware = self.config.applies(HeuristicGroup::OpenHandYaku);
+        let broad = self.config.yaku_calls == Some(YakuCallStyle::Broad);
         let shanten = |hand: &[Tile], melds: &[Meld], needs_yaku: bool| {
-            if needs_yaku {
-                yaku_route::yaku_aware_shanten(hand, melds, &self.state)
-            } else {
-                calc_shanten_number(&Hand::new_with_melds(hand.to_vec(), melds.to_vec(), None))
-                    .as_i32()
+            if !needs_yaku {
+                return calc_shanten_number(&Hand::new_with_melds(
+                    hand.to_vec(),
+                    melds.to_vec(),
+                    None,
+                ))
+                .as_i32();
             }
+            let yaku = yaku_route::yaku_aware_shanten(hand, melds, &self.state);
+            if broad
+                && let Some(straight) = heuristics::straight_route_shanten(&self.state, hand, melds)
+            {
+                return yaku.min(straight);
+            }
+            yaku
         };
 
         let melds = self.state.my_melds_for_analysis();

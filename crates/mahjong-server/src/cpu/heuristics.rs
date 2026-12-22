@@ -17,7 +17,7 @@ use mahjong_core::settings::Settings;
 use mahjong_core::tile::{Tile, TileType, Wind, dora_indicator_to_dora_in};
 use mahjong_core::winning_hand::name::Form;
 
-use super::client::{CpuConfig, CpuLevel, is_yakuhai};
+use super::client::{CpuConfig, CpuLevel, YakuCallStyle, is_yakuhai};
 use super::defense::{self, ORPHAN_TYPES};
 use super::evaluator::{
     DiscardCandidate, count_acceptance, count_dora, estimate_hand_value, get_yakuhai_types,
@@ -258,6 +258,14 @@ pub const DISCARD_HEURISTICS: &[DiscardHeuristic] = &[
         min_level: CpuLevel::Normal,
         group: HeuristicGroup::PushSafety,
         apply: push_safety_bonus,
+    },
+    // #404: an open hand keeps the tiles of its straight-type yaku, with
+    // YakuCallStyle::Broad (normal+).
+    DiscardHeuristic {
+        name: "straight-route",
+        min_level: CpuLevel::Normal,
+        group: HeuristicGroup::OpenHandYaku,
+        apply: straight_route_penalty,
     },
     // #415: no live honour into yakuman signs (weak+).
     DiscardHeuristic {
@@ -1075,8 +1083,14 @@ pub fn judge_pon(ctx: &CallContext, called_tile: Tile) -> CallJudgement {
             ctx.config.level >= CpuLevel::Normal
                 && ctx.config.applies(HeuristicGroup::StrictProspect),
             ctx.state.opened_all_inside,
-        ) && ctx.config.applies(HeuristicGroup::NoYakuCall)
+        ) && !(ctx.config.yaku_calls == Some(YakuCallStyle::Broad)
+            && straight_route(ctx.state, &hand_after, &melds_after).is_some())
+            && ctx.config.applies(HeuristicGroup::NoYakuCall)
         {
+            return CallJudgement::Forbid;
+        }
+
+        if !yaku_call_allowed(ctx, &hand_after, &melds_after) {
             return CallJudgement::Forbid;
         }
 
@@ -1098,6 +1112,299 @@ pub fn judge_pon(ctx: &CallContext, called_tile: Tile) -> CallJudgement {
     }
 
     CallJudgement::Neutral
+}
+
+/// #404: whether the call suits the configured [`YakuCallStyle`]. The
+/// settled styles refuse a call whose yaku is not settled when made.
+fn yaku_call_allowed(ctx: &CallContext, hand_after: &[Tile], melds_after: &[Meld]) -> bool {
+    match ctx.config.yaku_calls {
+        Some(YakuCallStyle::Settled) => yaku_settled(ctx.state, hand_after, melds_after),
+        Some(YakuCallStyle::SettledOrKuitan) => {
+            yaku_settled(ctx.state, hand_after, melds_after)
+                || kuitan_with_few_orphans(ctx.state, hand_after, melds_after)
+        }
+        _ => true,
+    }
+}
+
+/// #404: whether the hand after a call already holds its yaku: a
+/// value-honour triplet, simples only (where open All Simples counts), or
+/// a flush.
+pub(crate) fn yaku_settled(
+    state: &CpuGameState,
+    hand_after: &[Tile],
+    melds_after: &[Meld],
+) -> bool {
+    let tiles = || {
+        hand_after
+            .iter()
+            .chain(melds_after.iter().flat_map(|m| &m.tiles))
+    };
+    let mut counts = [0u8; 34];
+    for t in tiles() {
+        counts[t.get() as usize] += 1;
+    }
+    if get_yakuhai_types(state.my_seat_wind, state.round_wind)
+        .iter()
+        .any(|&yh| counts[yh as usize] >= 3)
+    {
+        return true;
+    }
+    if state.opened_all_inside && tiles().all(|t| !t.is_1_9_honour()) {
+        return true;
+    }
+    let mut suits_used = [false; 3];
+    for t in tiles().filter(|t| t.get() < 27) {
+        suits_used[(t.get() / 9) as usize] = true;
+    }
+    suits_used.iter().filter(|&&u| u).count() <= 1
+}
+
+/// #404: an All Simples call with up to two terminals or honours left in
+/// the hand, which the #164 prospect accepts.
+fn kuitan_with_few_orphans(
+    state: &CpuGameState,
+    hand_after: &[Tile],
+    melds_after: &[Meld],
+) -> bool {
+    state.opened_all_inside
+        && melds_after
+            .iter()
+            .all(|m| m.tiles.iter().all(|t| !t.is_1_9_honour()))
+        && hand_after.iter().filter(|t| t.is_1_9_honour()).count() <= 2
+}
+
+/// #404: the nine tiles of a Mixed Triple Sequence or Pure Straight the
+/// hand can still make: every called sequence belongs to it, at most one
+/// other meld, and at most two of its tiles missing, each with a copy
+/// left. The pattern missing the fewest wins.
+pub(crate) fn straight_route(
+    state: &CpuGameState,
+    hand: &[Tile],
+    melds: &[Meld],
+) -> Option<[TileType; 9]> {
+    straight_fits(state, hand, melds)
+        .into_iter()
+        .min_by_key(|fit| fit.missing)
+        .map(|fit| fit.pattern)
+}
+
+/// #404: shanten toward the nearest pattern of [`straight_route`]: the
+/// pattern's missing tiles and what the hand's other tiles need for the
+/// last meld and the pair, less one. A tenpai counts only through a wait
+/// with a copy left that scores a yaku; otherwise the hand is a step away.
+pub(crate) fn straight_route_shanten(
+    state: &CpuGameState,
+    hand: &[Tile],
+    melds: &[Meld],
+) -> Option<i32> {
+    let visible = state.visible_tile_counts();
+    let shanten = straight_fits(state, hand, melds)
+        .iter()
+        .map(|fit| (fit.missing + tiles_for_rest(&fit.rest, 1 - fit.others, &fit.taken)) as i32 - 1)
+        .min()?;
+    if shanten > 0 {
+        return Some(shanten);
+    }
+    let winnable = waiting_tiles(hand, melds).iter().any(|&wait| {
+        visible[wait as usize] < 4 && estimate_ron_han(state, hand, melds, wait).is_some()
+    });
+    Some(if winnable { shanten } else { 1 })
+}
+
+/// A pattern of [`straight_route`] that the hand can still make.
+struct StraightFit {
+    pattern: [TileType; 9],
+    /// Pattern tiles neither in the hand nor called
+    missing: u32,
+    /// The hand's tiles outside the pattern, by kind
+    rest: [u8; 34],
+    /// Melds outside the pattern: none or one
+    others: u32,
+    /// Copies of each kind visible or still to be drawn for the pattern
+    taken: [u8; 34],
+}
+
+fn straight_fits(state: &CpuGameState, hand: &[Tile], melds: &[Meld]) -> Vec<StraightFit> {
+    let visible = state.visible_tile_counts();
+    let mut counts = [0u8; 34];
+    for t in hand {
+        counts[t.get() as usize] += 1;
+    }
+    let triples = (0..7).map(|r| {
+        [
+            r,
+            r + 1,
+            r + 2,
+            r + 9,
+            r + 10,
+            r + 11,
+            r + 18,
+            r + 19,
+            r + 20,
+        ]
+    });
+    let straights = (0..3).map(|s: TileType| std::array::from_fn(|i| s * 9 + i as TileType));
+    let mut fits = Vec::new();
+    'pattern: for pattern in triples.chain(straights) {
+        let sequences = [&pattern[0..3], &pattern[3..6], &pattern[6..9]];
+        let mut melded = [false; 3];
+        let mut others = 0;
+        for meld in melds {
+            let mut types: Vec<TileType> = meld.tiles.iter().map(Tile::get).collect();
+            types.sort_unstable();
+            let slot = (meld.category == MeldType::Chi)
+                .then(|| (0..3).find(|&i| !melded[i] && sequences[i] == types.as_slice()))
+                .flatten();
+            match slot {
+                Some(i) => melded[i] = true,
+                None => others += 1,
+            }
+        }
+        if others > 1 {
+            continue;
+        }
+        let mut left = counts;
+        let mut taken = visible;
+        let mut missing = 0;
+        for (i, sequence) in sequences.iter().enumerate() {
+            if melded[i] {
+                continue;
+            }
+            for &t in *sequence {
+                if left[t as usize] > 0 {
+                    left[t as usize] -= 1;
+                } else if visible[t as usize] >= 4 {
+                    continue 'pattern;
+                } else {
+                    missing += 1;
+                    taken[t as usize] += 1;
+                }
+            }
+        }
+        if missing <= 2 {
+            fits.push(StraightFit {
+                pattern,
+                missing,
+                rest: left,
+                others,
+                taken,
+            });
+        }
+    }
+    fits
+}
+
+/// Tiles still needed to make `need` melds, at most one, and a pair from
+/// the tiles in `counts`. `taken` counts the copies of each kind visible or
+/// already drawn for something else: a block counts only through draws with
+/// copies left, and the pair only through the copies the meld leaves.
+fn tiles_for_rest(counts: &[u8; 34], need: u32, taken: &[u8; 34]) -> u32 {
+    let drawable = |taken: &[u8; 34], tiles: &[usize]| {
+        tiles
+            .iter()
+            .all(|&u| usize::from(taken[u]) + tiles.iter().filter(|&&v| v == u).count() <= 4)
+    };
+    let pair = |counts: &[u8; 34], taken: &[u8; 34]| {
+        if counts.iter().any(|&c| c >= 2) {
+            0
+        } else if (0..34).any(|t| counts[t] == 1 && drawable(taken, &[t])) {
+            1
+        } else {
+            2
+        }
+    };
+    if need == 0 {
+        return pair(counts, taken);
+    }
+    let mut best = 3 + pair(counts, taken);
+    for t in (0..34).filter(|&t| counts[t] > 0) {
+        let rank = t % 9;
+        let suited = t < 27;
+        // A meld from t, by the tiles held and the ways to complete it:
+        // complete, two tiles of one, or t alone.
+        let mut blocks = vec![(vec![t, t, t], vec![vec![]]), (vec![t, t], vec![vec![t]])];
+        let mut alone = vec![vec![t, t]];
+        if suited {
+            if rank >= 2 {
+                alone.push(vec![t - 2, t - 1]);
+            }
+            if (1..=7).contains(&rank) {
+                alone.push(vec![t - 1, t + 1]);
+            }
+            if rank <= 6 {
+                alone.push(vec![t + 1, t + 2]);
+                blocks.push((vec![t, t + 1, t + 2], vec![vec![]]));
+                blocks.push((vec![t, t + 2], vec![vec![t + 1]]));
+            }
+            if rank <= 7 {
+                let mut ends = Vec::new();
+                if rank >= 1 {
+                    ends.push(vec![t - 1]);
+                }
+                if rank <= 6 {
+                    ends.push(vec![t + 2]);
+                }
+                blocks.push((vec![t, t + 1], ends));
+            }
+        }
+        blocks.push((vec![t], alone));
+        for (tiles, completions) in blocks {
+            let mut left = *counts;
+            let held = tiles.iter().all(|&u| {
+                let ok = left[u] > 0;
+                left[u] = left[u].saturating_sub(1);
+                ok
+            });
+            if !held {
+                continue;
+            }
+            for draws in completions.iter().filter(|draws| drawable(taken, draws)) {
+                let mut after = *taken;
+                for &u in draws {
+                    after[u] += 1;
+                }
+                best = best.min(draws.len() as u32 + pair(&left, &after));
+            }
+        }
+    }
+    best
+}
+
+/// Penalty for discarding a tile an open hand's only yaku, a Mixed Triple
+/// Sequence or Pure Straight, needs (#404, [`YakuCallStyle::Broad`]).
+const STRAIGHT_ROUTE_PENALTY: f64 = 60.0;
+
+/// #404: with [`YakuCallStyle::Broad`], an open hand relying on a Mixed
+/// Triple Sequence or Pure Straight keeps its last copy of each tile the
+/// pattern needs.
+fn straight_route_penalty(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
+    let state = ctx.state;
+    if ctx.config.yaku_calls != Some(YakuCallStyle::Broad)
+        || !ctx.attacking
+        || !state.my_melds().iter().any(|m| m.from != MeldFrom::Myself)
+    {
+        return 0.0;
+    }
+    let mut all_tiles = state.my_hand.clone();
+    all_tiles.extend(state.my_drawn);
+    let melds = state.my_melds_for_analysis();
+    if all_tiles.iter().filter(|t| t.get() == c.tile.get()).count() != 1
+        || has_yaku_prospect_with_rules(
+            &all_tiles,
+            &melds,
+            state.my_seat_wind,
+            state.round_wind,
+            true,
+            state.opened_all_inside,
+        )
+    {
+        return 0.0;
+    }
+    match straight_route(state, &all_tiles, &melds) {
+        Some(pattern) if pattern.contains(&c.tile.get()) => -STRAIGHT_ROUTE_PENALTY,
+        _ => 0.0,
+    }
 }
 
 /// Heuristic verdict on a chii.
@@ -1126,8 +1433,14 @@ pub fn judge_chi(ctx: &CallContext, called_tile: Tile, hand_tiles: [Tile; 2]) ->
             ctx.config.level >= CpuLevel::Normal
                 && ctx.config.applies(HeuristicGroup::StrictProspect),
             ctx.state.opened_all_inside,
-        ) && ctx.config.applies(HeuristicGroup::NoYakuCall)
+        ) && !(ctx.config.yaku_calls == Some(YakuCallStyle::Broad)
+            && straight_route(ctx.state, &hand_after, &melds_after).is_some())
+            && ctx.config.applies(HeuristicGroup::NoYakuCall)
         {
+            return CallJudgement::Forbid;
+        }
+
+        if !yaku_call_allowed(ctx, &hand_after, &melds_after) {
             return CallJudgement::Forbid;
         }
 
