@@ -5,7 +5,7 @@ use mahjong_core::hand::Hand;
 use mahjong_core::hand_info::hand_analyzer::calc_shanten_number;
 use mahjong_core::tile::Tile;
 
-use crate::cpu::client::CpuPersonality;
+use crate::cpu::client::{CpuPersonality, group_bit, take_applied_groups};
 
 fn make_candidate(tile_type: u32) -> DiscardCandidate {
     let hand = Hand::new(vec![Tile::new(tile_type)], None);
@@ -1903,6 +1903,54 @@ fn test_dama_tier_keeps_the_far_behind_exception() {
     state.dora_indicators = vec![Tile::new(Tile::S7)];
     state.scores = [42000, 8000, 25000, 25000];
     assert_eq!(dama_tier_judgements(&state).1, RiichiJudgement::Declare);
+}
+
+/// The judgement of `config` on `state`, and whether it recorded
+/// `DamaTier` as having had a say (#410).
+fn dama_tier_say(state: &CpuGameState, config: &CpuConfig) -> (RiichiJudgement, bool) {
+    take_applied_groups();
+    let judgement = judge_riichi(&CallContext { state, config }, None);
+    let applied = take_applied_groups() & group_bit(HeuristicGroup::DamaTier) != 0;
+    (judgement, applied)
+}
+
+#[test]
+fn test_dama_tier_is_recorded_when_it_decides_or_vetoes() {
+    // Review of #452: heuristic_probe counts the decisions a group had a
+    // say in. DamaTier has one when it keeps a hand closed and when it
+    // overrules #170's five-han damaten, but none where #170 cannot act.
+    let on = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+        .with_group(HeuristicGroup::DamaTier);
+    let mut state = riichi_state(&GOOD_SHAPE_TENPAI, Tile::Z3);
+
+    // A 4 han mangan: DamaTier keeps it closed.
+    state.dora_indicators = vec![Tile::new(Tile::S7)];
+    assert_eq!(dama_tier_say(&state, &on), (RiichiJudgement::Damaten, true));
+    // Without #170, which DamaTier only changes, it has no say.
+    let without_170 = on.clone().without_group(HeuristicGroup::DamaMangan);
+    assert_eq!(
+        dama_tier_say(&state, &without_170),
+        (RiichiJudgement::Declare, false)
+    );
+    // Nor far behind, where #189 declares whatever the tier.
+    let mut far_behind = state.clone();
+    far_behind.my_seat_wind = Wind::South;
+    far_behind.scores = [42000, 8000, 25000, 25000];
+    assert_eq!(
+        dama_tier_say(&far_behind, &on),
+        (RiichiJudgement::Declare, false)
+    );
+
+    // A 5 han mangan: DamaTier vetoes #170's damaten.
+    state.dora_indicators.push(Tile::new(Tile::M3));
+    assert_eq!(dama_tier_say(&state, &on), (RiichiJudgement::Declare, true));
+
+    // Below mangan, neither line keeps the hand closed.
+    state.dora_indicators.clear();
+    assert_eq!(
+        dama_tier_say(&state, &on),
+        (RiichiJudgement::Declare, false)
+    );
 }
 
 #[test]

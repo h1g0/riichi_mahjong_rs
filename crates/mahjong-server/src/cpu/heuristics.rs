@@ -2290,16 +2290,27 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
 /// (#399): riichi then gains only through ura dora, ippatsu and the like,
 /// while five han would give up a sure haneman.
 fn damaten_for_value(ctx: &CallContext, estimates: &[Option<RonEstimate>]) -> bool {
-    if ctx.config.uses(HeuristicGroup::DamaTier) {
-        estimates.iter().all(|ron| {
-            ron.as_ref()
-                .is_some_and(|ron| riichi_adds_no_tier(ctx.state, ron))
-        }) && ctx.config.applies(HeuristicGroup::DamaTier)
-    } else {
-        estimates
-            .iter()
-            .all(|ron| ron.as_ref().is_some_and(|ron| ron.han >= 5))
+    let five_han = estimates
+        .iter()
+        .all(|ron| ron.as_ref().is_some_and(|ron| ron.han >= 5));
+    if !ctx.config.uses(HeuristicGroup::DamaTier) {
+        return five_han;
     }
+    let by_tier = estimates.iter().all(|ron| {
+        ron.as_ref()
+            .is_some_and(|ron| riichi_adds_no_tier(ctx.state, ron))
+    });
+    // For heuristic_probe, the tier line has a say wherever either line
+    // keeps the hand closed: it decides there, or vetoes five han. Where
+    // #170 cannot act, without its group or when #189 declares far behind,
+    // it has none (review of #452).
+    if (by_tier || five_han)
+        && ctx.config.uses(HeuristicGroup::DamaMangan)
+        && !(is_far_behind(ctx.state) && ctx.config.uses(HeuristicGroup::ScoreSituation))
+    {
+        ctx.config.applies(HeuristicGroup::DamaTier);
+    }
+    by_tier
 }
 
 /// Base points of a mangan, the least a hand counts as mangan or better at.
