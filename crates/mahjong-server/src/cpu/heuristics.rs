@@ -18,7 +18,7 @@ use mahjong_core::tile::{Tile, TileType, Wind, dora_indicator_to_dora_in};
 use mahjong_core::winning_hand::name::Form;
 
 use super::client::{CpuConfig, CpuLevel, is_yakuhai};
-use super::defense::ORPHAN_TYPES;
+use super::defense::{self, ORPHAN_TYPES};
 use super::evaluator::{
     DiscardCandidate, count_dora, estimate_hand_value, get_yakuhai_types, pei_dora_count,
 };
@@ -113,8 +113,15 @@ heuristic_groups! {
     /// Pick the riichi discard that leaves the most unseen copies of the
     /// waits, rather than the safest tenpai-keeping discard.
     RiichiTileWaits,
-    /// Push good, valuable hands and fold bad, cheap ones (#178).
+    /// Push good, valuable hands and fold bad, cheap ones (#178); fold a
+    /// hand two or more steps from tenpai whatever the personality (#425).
     PushFold,
+    /// While pushing against a threat, prefer the safer of discards that
+    /// advance the hand alike (#427, #415).
+    PushSafety,
+    /// Never feed a live honour to Big Dragons or Big/Little Winds signs
+    /// while pushing, short of keeping tenpai (#415).
+    YakumanGuard,
     /// Fold a hand two or more steps from tenpai late in the round (#183).
     EndgameFold,
     /// Chase a formal tenpai near the exhaustive draw (#184, #185).
@@ -236,6 +243,20 @@ pub const DISCARD_HEURISTICS: &[DiscardHeuristic] = &[
         min_level: CpuLevel::Weak,
         group: HeuristicGroup::OpenHandYaku,
         apply: open_hand_yaku_penalty,
+    },
+    // #427, #415: safety still counts while pushing (normal+).
+    DiscardHeuristic {
+        name: "push-safety",
+        min_level: CpuLevel::Normal,
+        group: HeuristicGroup::PushSafety,
+        apply: push_safety_bonus,
+    },
+    // #415: no live honour into yakuman signs (weak+).
+    DiscardHeuristic {
+        name: "yakuman-guard",
+        min_level: CpuLevel::Weak,
+        group: HeuristicGroup::YakumanGuard,
+        apply: yakuman_guard_penalty,
     },
 ];
 
@@ -446,6 +467,41 @@ fn last_discard_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 
         0.0
     };
     c.safety * LAST_DISCARD_SAFETY_WEIGHT + tenpai + f64::from(shanten) * 100.0
+}
+
+/// Weight of safety while pushing against a threat (#427): below one
+/// shanten step (100), so safety never costs the hand a step, but above the
+/// small shape preferences, so it decides between discards that advance
+/// the hand alike.
+const PUSH_SAFETY_WEIGHT: f64 = 40.0;
+
+/// #427, #415: while pushing against a threat, prefer safer discards.
+///
+/// Folding already weighs safety heavily (#173); pushing used to ignore it,
+/// so an equally useful genbutsu lost to a dangerous tile, and flush signs
+/// changed nothing.
+fn push_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
+    if !ctx.attacking || !defense::any_threat(ctx.state, ctx.config) {
+        return 0.0;
+    }
+    c.safety * PUSH_SAFETY_WEIGHT
+}
+
+/// Penalty for feeding a live honour to yakuman signs: three shanten
+/// steps.
+const YAKUMAN_FEED_PENALTY: f64 = 300.0;
+
+/// #415: while pushing, never discard a live honour that Big Dragons or
+/// Big/Little Winds signs may be waiting on, unless the discard keeps
+/// tenpai. Folding already treats such tiles as deadly (#182).
+fn yakuman_guard_penalty(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
+    if !ctx.attacking
+        || c.shanten.is_ready()
+        || !defense::feeds_yakuman(c.tile, ctx.state, ctx.config)
+    {
+        return 0.0;
+    }
+    -YAKUMAN_FEED_PENALTY
 }
 
 /// Tiles left in the wall at or below which an open hand stops steering
@@ -1141,6 +1197,12 @@ pub enum PushJudgement {
     Neutral,
 }
 
+/// Smallest lead over second place at which a second-half leader turns
+/// defensive (#188, #431). Below it, an ordinary 3,900-point win by second
+/// place overtakes us anyway, so folding protects little. Of the 4,000,
+/// 8,000 and 12,000 measured, only 4,000 cost no placement.
+const TOP_FOLD_MIN_LEAD: i32 = 4000;
+
 /// Push-or-fold verdict when threats exist (#178, normal+).
 ///
 /// - Tenpai: push a good shape with any of high value / dealer / a single
@@ -1172,9 +1234,17 @@ pub fn judge_push(ctx: &CallContext, threat_count: usize) -> PushJudgement {
     let hand = Hand::new_with_melds(all_tiles.clone(), melds.clone(), None);
     let shanten = calc_shanten_number(&hand);
 
+    // #188, #431: a second-half leader turns defensive, unless the lead
+    // is small enough that being overtaken costs as much as a deal-in.
+    let leader_defends = top_fold
+        && ctx.state.is_top()
+        && ctx.state.is_second_half()
+        && ctx.state.lead_over_next() >= TOP_FOLD_MIN_LEAD;
+
     if shanten.is_ready_or_won() {
         // At tenpai, judge on the widest tenpai's wait shape and value.
         let visible = ctx.state.visible_tile_counts();
+        let open = melds.iter().any(|m| m.from != MeldFrom::Myself);
         let mut best_waits = 0u32;
         let mut best_han = 0u32;
         for i in 0..all_tiles.len() {
@@ -1184,16 +1254,24 @@ pub fn judge_push(ctx: &CallContext, threat_count: usize) -> PushJudgement {
             if !calc_shanten_number(&h).is_ready() {
                 continue;
             }
-            let waits = waiting_tiles(&remaining, &melds);
-            let count: u32 = waits
-                .iter()
-                .map(|&t| 4u32.saturating_sub(visible[t as usize] as u32))
-                .sum();
-            let han = waits
-                .iter()
-                .filter_map(|&w| estimate_ron_han(ctx.state, &remaining, &melds, w))
-                .max()
-                .unwrap_or(0);
+            // #426: an open hand cannot win on a wait without a yaku, so
+            // such waits neither widen the shape nor add value. A closed
+            // hand can still add riichi.
+            // A wait with no copy left adds neither shape nor value.
+            let mut count = 0u32;
+            let mut han = 0u32;
+            for wait in waiting_tiles(&remaining, &melds) {
+                let live = 4u32.saturating_sub(visible[wait as usize] as u32);
+                if live == 0 {
+                    continue;
+                }
+                let wait_han = estimate_ron_han(ctx.state, &remaining, &melds, wait);
+                if open && wait_han.is_none() {
+                    continue;
+                }
+                count += live;
+                han = han.max(wait_han.unwrap_or(0));
+            }
             if count > best_waits {
                 best_waits = count;
                 best_han = han;
@@ -1208,7 +1286,7 @@ pub fn judge_push(ctx: &CallContext, threat_count: usize) -> PushJudgement {
 
         // #188: a second-half leader avoids deal-ins above all,
         // pushing only a mangan-class good shape.
-        if top_fold && ctx.state.is_top() && ctx.state.is_second_half() {
+        if leader_defends {
             return if good_shape && high_value {
                 PushJudgement::Push
             } else {
@@ -1239,7 +1317,7 @@ pub fn judge_push(ctx: &CallContext, threat_count: usize) -> PushJudgement {
     }
 
     // #188: a second-half leader never pushes below tenpai.
-    if top_fold && ctx.state.is_top() && ctx.state.is_second_half() {
+    if leader_defends {
         return PushJudgement::Fold;
     }
     if !push_fold {
