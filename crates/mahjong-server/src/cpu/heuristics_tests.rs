@@ -4435,3 +4435,40 @@ fn test_chase_riichi_mangan_skips_a_wait_held_four_times() {
         assert_eq!(chase_judgement(&state, style), expected, "{style:?}");
     }
 }
+
+#[test]
+fn test_chase_riichi_yakuless_on_the_live_waits_declares() {
+    // Review of #455: 23455m 456p 678s 55z waits on 5m and 5z. Only the
+    // dead 5z carries a yaku (white dragon); on 5m the pair of whites
+    // breaks All Simples, so riichi is the only way to win.
+    let hand = [
+        Tile::M2,
+        Tile::M3,
+        Tile::M4,
+        Tile::M5,
+        Tile::M5,
+        Tile::P4,
+        Tile::P5,
+        Tile::P6,
+        Tile::S6,
+        Tile::S7,
+        Tile::S8,
+        Tile::Z5,
+        Tile::Z5,
+    ];
+    let mut state = chase_state(&hand, Tile::Z3);
+    state.all_discards[2] = tiles(&[Tile::Z5, Tile::Z5]);
+    for style in [ChaseRiichiStyle::Damaten, ChaseRiichiStyle::Last] {
+        assert_eq!(
+            chase_judgement(&state, style),
+            RiichiJudgement::Declare,
+            "{style:?}"
+        );
+    }
+    // With a white dragon left to win on, the hand has a yaku.
+    state.all_discards[2] = tiles(&[Tile::Z5]);
+    assert_eq!(
+        chase_judgement(&state, ChaseRiichiStyle::Damaten),
+        RiichiJudgement::Damaten
+    );
+}

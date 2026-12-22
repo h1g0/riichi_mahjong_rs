@@ -2154,6 +2154,9 @@ pub enum RiichiJudgement {
 ///   the declaration, stay damaten;
 /// - #168 (weak+): a yakuless closed tenpai declares — without riichi it
 ///   cannot win at all;
+/// - #453: after an opponent's riichi, a [`ChaseRiichiStyle`], when set,
+///   decides alone; a tenpai with no yaku on its live waits still
+///   declares (#168);
 /// - #170 (normal+): when every wait is mangan-class even damaten,
 ///   stay damaten; with [`HeuristicGroup::DamaTier`], only when riichi
 ///   would not raise the tier either (#399);
@@ -2225,13 +2228,20 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
 
     // #453: after an opponent's riichi, a chasing-riichi style alone
     // decides. A wait with every copy in sight cannot be won on, so only
-    // the live ones need to reach mangan.
+    // the live ones count.
     if opponent_riichi && let Some(style) = ctx.config.chase_riichi {
-        let live_waits: Vec<TileType> = waits
-            .iter()
-            .copied()
-            .filter(|&wait| visible[wait as usize] < 4)
+        let live: Vec<usize> = (0..waits.len())
+            .filter(|&i| visible[waits[i] as usize] < 4)
             .collect();
+        // #168 on the live waits: when none carries a yaku, riichi is the
+        // only way to win.
+        if !live.is_empty()
+            && live.iter().all(|&i| values[i].is_none())
+            && ctx.config.applies(HeuristicGroup::YakulessRiichi)
+        {
+            return RiichiJudgement::Declare;
+        }
+        let live_waits: Vec<TileType> = live.iter().map(|&i| waits[i]).collect();
         let mangan = || mangan_with_riichi(ctx.state, &remaining, &melds, &live_waits);
         return chase_riichi(ctx.state, style, wait_count >= 6, mangan);
     }
