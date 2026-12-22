@@ -652,6 +652,18 @@ impl CpuClient {
             None => return false,
         };
 
+        let ctx = heuristics::CallContext {
+            state: &self.state,
+            config: &self.config,
+        };
+
+        // #409: near the exhaustive draw, take a formal tenpai.
+        if heuristics::hand_after_pon(&self.state, called_tile)
+            .is_some_and(|(hand, melds)| heuristics::is_keishiki_call(&ctx, &hand, &melds))
+        {
+            return true;
+        }
+
         // Never pon without lowering the shanten (all levels).
         if !self.call_reduces_shanten_pon(called_tile) {
             return false;
@@ -659,10 +671,6 @@ impl CpuClient {
 
         // Heuristics: no yakuless calls, avoid going down to a bare pair,
         // pon value honours early. (Neutral with heuristics off.)
-        let ctx = heuristics::CallContext {
-            state: &self.state,
-            config: &self.config,
-        };
         match heuristics::judge_pon(&ctx, called_tile) {
             heuristics::CallJudgement::Forbid => return false,
             heuristics::CallJudgement::Encourage => return true,
@@ -699,6 +707,19 @@ impl CpuClient {
     /// Picks the best chii option, or None to pass.
     fn select_chi_option(&self, options: &[[Tile; 2]]) -> Option<[Tile; 2]> {
         let params = &self.config.params;
+        let called_tile = self.state.pending_call_tile?;
+        let ctx = heuristics::CallContext {
+            state: &self.state,
+            config: &self.config,
+        };
+
+        // #409: near the exhaustive draw, take a formal tenpai.
+        if let Some(&opt) = options.iter().find(|&&opt| {
+            heuristics::hand_after_chi(&self.state, called_tile, opt)
+                .is_some_and(|(hand, melds)| heuristics::is_keishiki_call(&ctx, &hand, &melds))
+        }) {
+            return Some(opt);
+        }
 
         if self.config.personality == CpuPersonality::HighValue {
             return None;
@@ -707,12 +728,6 @@ impl CpuClient {
         if params.call_aggressiveness < 0.4 {
             return None;
         }
-
-        let called_tile = self.state.pending_call_tile?;
-        let ctx = heuristics::CallContext {
-            state: &self.state,
-            config: &self.config,
-        };
 
         for &opt in options {
             if self.call_reduces_shanten_chi(called_tile, opt) {

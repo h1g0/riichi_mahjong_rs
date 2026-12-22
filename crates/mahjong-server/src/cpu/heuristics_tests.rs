@@ -2745,3 +2745,110 @@ fn test_judge_riichi_skips_without_outs() {
     state.remaining_tiles = 3;
     assert_eq!(judge(&state), RiichiJudgement::Declare);
 }
+
+// --- Hand building (#418) ---
+
+#[test]
+fn test_preferred_form_five_pairs_closer_than_standard() {
+    // #418: five flexible pairs, one step from seven pairs and two from
+    // the standard form: seven pairs, although the pairs are not stiff.
+    let mut state = CpuGameState::new();
+    state.my_hand = tiles(&[
+        Tile::M3,
+        Tile::M3,
+        Tile::M5,
+        Tile::M5,
+        Tile::P4,
+        Tile::P4,
+        Tile::P7,
+        Tile::P7,
+        Tile::S5,
+        Tile::S5,
+        Tile::S8,
+        Tile::Z1,
+        Tile::Z6,
+    ]);
+    state.my_drawn = Some(Tile::new(Tile::M9));
+    let hand = Hand::new(
+        state
+            .my_hand
+            .iter()
+            .copied()
+            .chain(state.my_drawn)
+            .collect(),
+        None,
+    );
+    assert_eq!(
+        calc_shanten_number_by_form(&hand, Form::SevenPairs).as_i32(),
+        1
+    );
+    assert!(calc_shanten_number_by_form(&hand, Form::Normal).as_i32() >= 2);
+    assert_eq!(preferred_form(&state, true), Form::SevenPairs);
+
+    // Four of the same pairs stay with the standard form (#155).
+    state.my_hand[9] = Tile::new(Tile::S6);
+    assert_eq!(preferred_form(&state, true), Form::Normal);
+}
+
+#[test]
+fn test_cheap_call_allowed_for_the_final_round_leader() {
+    // #429: the hand from the issue, chi 4m with 2m3m in South 4.
+    let hand = tiles(&[
+        Tile::M2,
+        Tile::M3,
+        Tile::M5,
+        Tile::M8,
+        Tile::M8,
+        Tile::M9,
+        Tile::P2,
+        Tile::P6,
+        Tile::P6,
+        Tile::P8,
+        Tile::S2,
+        Tile::S4,
+        Tile::S9,
+    ]);
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let judge = |round_number: usize, scores: [i32; 4]| {
+        let mut state = CpuGameState::new();
+        state.my_seat_wind = Wind::South;
+        state.total_rounds = 8;
+        state.round_number = round_number;
+        state.round_wind = if round_number < 4 {
+            Wind::East
+        } else {
+            Wind::South
+        };
+        state.scores = scores;
+        state.my_hand = hand.clone();
+        let ctx = CallContext {
+            state: &state,
+            config: &config,
+        };
+        judge_chi(
+            &ctx,
+            Tile::new(Tile::M4),
+            [Tile::new(Tile::M2), Tile::new(Tile::M3)],
+        )
+    };
+
+    // Second by 2,000, and top by 8,000: speed wins in South 4.
+    assert_eq!(
+        judge(7, [25000, 30000, 32000, 13000]),
+        CallJudgement::Neutral
+    );
+    assert_eq!(
+        judge(7, [25000, 33000, 25000, 17000]),
+        CallJudgement::Neutral
+    );
+    // Top by 10,000 (the issue's case) stays closed: the measured cap.
+    assert_eq!(
+        judge(7, [25000, 35000, 25000, 15000]),
+        CallJudgement::Forbid
+    );
+    // Earlier, the cheap distant call stays forbidden (#165).
+    assert_eq!(
+        judge(6, [25000, 33000, 25000, 17000]),
+        CallJudgement::Forbid
+    );
+}

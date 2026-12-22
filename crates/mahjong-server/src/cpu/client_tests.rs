@@ -2279,3 +2279,165 @@ fn test_no_riichi_without_outs() {
     assert!(declares(40, 3), "one 2s left");
     assert!(declares(4, 0), "4 left: one more draw");
 }
+
+#[test]
+fn test_keeps_seven_pairs_tenpai() {
+    // #418: the three hands from the issue, turn 11, no riichi. Each
+    // used to break a pair and fall back to one step from tenpai.
+    let cases: [(&[u32], u32); 3] = [
+        (
+            &[
+                Tile::M4,
+                Tile::M4,
+                Tile::M6,
+                Tile::M8,
+                Tile::M8,
+                Tile::P5,
+                Tile::P5,
+                Tile::P9,
+                Tile::P9,
+                Tile::S5,
+                Tile::S5,
+                Tile::S7,
+                Tile::S7,
+            ],
+            Tile::M7,
+        ),
+        (
+            &[
+                Tile::M6,
+                Tile::M6,
+                Tile::M7,
+                Tile::M7,
+                Tile::M8,
+                Tile::P7,
+                Tile::P7,
+                Tile::S3,
+                Tile::S3,
+                Tile::S5,
+                Tile::S5,
+                Tile::Z5,
+                Tile::Z5,
+            ],
+            Tile::M3,
+        ),
+        (
+            &[
+                Tile::P2,
+                Tile::P2,
+                Tile::P3,
+                Tile::P5,
+                Tile::P5,
+                Tile::P6,
+                Tile::P6,
+                Tile::S8,
+                Tile::S8,
+                Tile::Z2,
+                Tile::Z2,
+                Tile::Z7,
+                Tile::Z7,
+            ],
+            Tile::M8,
+        ),
+    ];
+    for (hand, drawn) in cases {
+        let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+        let mut client = CpuClient::new(config);
+        client.handle_event(&game_started_event(Wind::South, types(hand)));
+        client.state.all_discards[1] = types(&[
+            Tile::Z1,
+            Tile::Z3,
+            Tile::Z4,
+            Tile::M1,
+            Tile::M9,
+            Tile::P1,
+            Tile::S1,
+            Tile::S9,
+            Tile::Z6,
+            Tile::Z1,
+        ]);
+        let action = draw_mid_hand(&mut client, drawn);
+        let thrown = match &action {
+            Some(ClientAction::Riichi { tile }) => Some(tile.map_or(drawn, |t| t.get())),
+            _ => thrown_tile(&action, drawn),
+        };
+        let mut after = types(hand);
+        after.push(Tile::new(drawn));
+        let pos = thrown.and_then(|t| after.iter().position(|x| x.get() == t));
+        assert!(pos.is_some(), "{action:?}");
+        after.remove(pos.unwrap());
+        let shanten = calc_shanten_number_by_form(&Hand::new(after, None), Form::SevenPairs);
+        assert!(shanten.is_ready(), "drawn {drawn}: {action:?}");
+    }
+}
+
+#[test]
+fn test_calls_for_a_formal_tenpai_late() {
+    // #409: one step from tenpai, the 5-6-7m chi reaches a yakuless
+    // 6-9s tenpai (1m rules out tanyao) by discarding East.
+    let hand = types(&[
+        Tile::M1,
+        Tile::M2,
+        Tile::M3,
+        Tile::M5,
+        Tile::M7,
+        Tile::P2,
+        Tile::P2,
+        Tile::P4,
+        Tile::P5,
+        Tile::P6,
+        Tile::S7,
+        Tile::S8,
+        Tile::Z1,
+    ]);
+    let chi = |personality: CpuPersonality, remaining_tiles: usize, west_river: &[u32]| {
+        let mut client = CpuClient::new(CpuConfig::new(CpuLevel::Strong, personality));
+        client.handle_event(&game_started_event(Wind::South, hand.clone()));
+        client.state.remaining_tiles = remaining_tiles;
+        if !west_river.is_empty() {
+            client.state.player_riichi[2] = true;
+            client.state.all_discards[2] = types(west_river);
+        }
+        let action = client.handle_event(&ServerEvent::CallAvailable {
+            tile: Tile::new(Tile::M6),
+            discarder: Wind::East,
+            calls: vec![AvailableCall::Chi {
+                options: vec![[Tile::new(Tile::M5), Tile::new(Tile::M7)]],
+            }],
+        });
+        matches!(action, Some(ClientAction::Chi { .. }))
+    };
+
+    // Eight tiles or fewer left: call, whatever the personality.
+    assert!(chi(CpuPersonality::Balanced, 8, &[]));
+    assert!(chi(CpuPersonality::HighValue, 3, &[]));
+    // Earlier in the hand the yakuless call stays forbidden (#162).
+    assert!(!chi(CpuPersonality::Balanced, 9, &[]));
+    // Against a riichi, only when East, the discard that keeps the
+    // tenpai, is safe.
+    assert!(!chi(CpuPersonality::Balanced, 6, &[Tile::M9]));
+    assert!(chi(CpuPersonality::Balanced, 6, &[Tile::M9, Tile::Z1]));
+
+    // After the call, the CPU discards East and keeps the tenpai.
+    for west_river in [&[][..], &[Tile::M9, Tile::Z1]] {
+        let mut client = CpuClient::new(CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced));
+        client.handle_event(&game_started_event(Wind::South, hand.clone()));
+        client.state.remaining_tiles = 6;
+        if !west_river.is_empty() {
+            client.state.player_riichi[2] = true;
+            client.state.all_discards[2] = types(west_river);
+        }
+        client
+            .state
+            .my_hand
+            .retain(|t| !matches!(t.get(), Tile::M5 | Tile::M7));
+        client.state.player_melds[1] =
+            vec![open_meld(MeldType::Chi, [Tile::M6, Tile::M5, Tile::M7])];
+        let action = client.decide_discard_after_call();
+        assert_eq!(
+            thrown_tile(&Some(action.clone()), 0),
+            Some(Tile::Z1),
+            "{action:?}"
+        );
+    }
+}
