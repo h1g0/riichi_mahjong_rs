@@ -6,6 +6,7 @@
 use mahjong_core::hand_info::meld::{Meld, MeldFrom, MeldType};
 use mahjong_core::tile::{Tile, Wind};
 
+use super::aim::Aim;
 use crate::protocol::{AvailableCall, CallType, ServerEvent};
 
 /// CPU-side game state, built entirely from ServerEvents.
@@ -93,6 +94,11 @@ pub struct CpuGameState {
     /// so receiving one does not by itself mean a discard is due; only a
     /// HandUpdated following our own pon/chii PlayerCalled does.
     pub pending_call_discard: bool,
+
+    // --- Own plan ---
+    /// What this hand is aiming for, chosen on its first decision and
+    /// cleared by the next hand (#401); `None` until chosen.
+    pub aim: Option<Aim>,
 }
 
 impl CpuGameState {
@@ -129,6 +135,7 @@ impl CpuGameState {
             need_discard_after_call: false,
             pending_kan_draw: false,
             pending_call_discard: false,
+            aim: None,
         }
     }
 
@@ -212,6 +219,7 @@ impl CpuGameState {
                 self.need_discard_after_call = false;
                 self.pending_kan_draw = false;
                 self.pending_call_discard = false;
+                self.aim = None;
             }
 
             ServerEvent::TileDrawn {

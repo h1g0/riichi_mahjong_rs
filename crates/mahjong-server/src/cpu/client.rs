@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::protocol::{AvailableCall, ClientAction, ServerEvent};
 
+use super::aim;
 use super::evaluator;
 use super::heuristics::{self, HeuristicGroup};
 use super::state::CpuGameState;
@@ -309,11 +310,15 @@ impl CpuClient {
         self.state.update(event);
 
         match event {
-            ServerEvent::TileDrawn { .. } => Some(self.decide_on_draw()),
+            ServerEvent::TileDrawn { .. } => {
+                self.update_aim();
+                Some(self.decide_on_draw())
+            }
             ServerEvent::CallAvailable { .. } => Some(self.decide_call()),
             ServerEvent::HandUpdated { .. } => {
                 if self.state.need_discard_after_call {
                     self.state.need_discard_after_call = false;
+                    self.update_aim();
                     Some(self.decide_discard_after_call())
                 } else {
                     None
@@ -321,6 +326,14 @@ impl CpuClient {
             }
             ServerEvent::NineTerminalsAvailable => Some(self.decide_nine_terminals()),
             _ => None,
+        }
+    }
+
+    /// Chooses the hand's aim on its first decision, then keeps or drops it
+    /// (#401, strong+, off by default).
+    fn update_aim(&mut self) {
+        if aim::aims(&self.config) {
+            self.state.aim = Some(aim::next_aim(&self.state, &self.config));
         }
     }
 

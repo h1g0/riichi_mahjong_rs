@@ -19,6 +19,7 @@ use mahjong_core::settings::Settings;
 use mahjong_core::tile::{Tile, TileType, Wind, dora_indicator_to_dora_in};
 use mahjong_core::winning_hand::name::Form;
 
+use super::aim::{aimed_form, call_keeps_aim, yaku_aim_penalty};
 use super::client::{CpuConfig, CpuLevel, YakuCallStyle, is_yakuhai};
 use super::defense::{self, ORPHAN_TYPES};
 use super::evaluator::{
@@ -161,6 +162,12 @@ heuristic_groups! {
     /// Wait for an early bad-shape tenpai to improve (#172), counting
     /// only the draws that really make a good wait (#420). Off by default.
     Tegawari,
+    /// Aim for a yaku chosen from the starting hand, and discard and call
+    /// toward it (#401, strong+). Off by default.
+    YakuAim,
+    /// Keep seven pairs or Thirteen Orphans for the rest of the hand once
+    /// the route choice picks one (#401, strong+). Off by default.
+    FormAim,
 }
 
 impl HeuristicGroup {
@@ -196,6 +203,18 @@ impl HeuristicGroup {
         // pairs); 8 and 4 made no difference either. With the old count
         // it was 0.011 ± 0.004 worse (#398).
         HeuristicGroup::Tegawari,
+        // #401: +0.001 ± 0.008 in average placement, and 25 ± 66 points a
+        // game fewer, than without it (2,000 pairs). On two other seeds it
+        // was 0.010 ± 0.007 better and 0.009 ± 0.007 worse. Each kind of
+        // yaku alone made no clear difference either. The version as
+        // proposed, aiming one step behind the plain shanten at any
+        // distance, with the forms kept, was 0.63 worse.
+        HeuristicGroup::YakuAim,
+        // #401: 0.022 ± 0.015 worse in average placement, and 152 ± 138
+        // points a game fewer, than without it (1,000 pairs); 0.027 ±
+        // 0.014 worse on another seed. It won 0.8 points less often, with
+        // fewer calls.
+        HeuristicGroup::FormAim,
     ];
 }
 
@@ -339,6 +358,14 @@ pub const DISCARD_HEURISTICS: &[DiscardHeuristic] = &[
         min_level: CpuLevel::Normal,
         group: HeuristicGroup::OpenHandYaku,
         apply: straight_route_penalty,
+    },
+    // #401: discard toward the yaku chosen from the starting hand
+    // (strong+, off by default).
+    DiscardHeuristic {
+        name: "yaku-aim",
+        min_level: CpuLevel::Strong,
+        group: HeuristicGroup::YakuAim,
+        apply: yaku_aim_penalty,
     },
     // #415: no live honour into yakuman signs (weak+).
     DiscardHeuristic {
@@ -1146,11 +1173,17 @@ fn route_lock_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
         return 0.0;
     }
 
-    let route = match preferred_form(ctx.state, true) {
-        Form::ThirteenOrphans if !ctx.config.applies(HeuristicGroup::Kokushi) => {
-            preferred_form(ctx.state, false)
-        }
-        route => route,
+    // #401: a yaku aim measures its own distance, and a locked route is
+    // not chosen again.
+    let route = match aimed_form(ctx.state, ctx.config) {
+        Some(Form::Normal) => return 0.0,
+        Some(route) => route,
+        None => match preferred_form(ctx.state, true) {
+            Form::ThirteenOrphans if !ctx.config.applies(HeuristicGroup::Kokushi) => {
+                preferred_form(ctx.state, false)
+            }
+            route => route,
+        },
     };
 
     let mut remaining = ctx.state.my_hand.clone();
@@ -1219,6 +1252,13 @@ pub fn judge_pon(ctx: &CallContext, called_tile: Tile) -> CallJudgement {
     }
 
     if let Some((hand_after, melds_after)) = hand_after_pon(ctx.state, called_tile) {
+        // #401: no call that rules out the aim; one that keeps a yaku aim
+        // has its yaku prospect.
+        let keeps_aim = call_keeps_aim(ctx, &hand_after, &melds_after);
+        if keeps_aim == Some(false) {
+            return CallJudgement::Forbid;
+        }
+
         if !has_yaku_prospect_with_rules(
             &hand_after,
             &melds_after,
@@ -1229,6 +1269,7 @@ pub fn judge_pon(ctx: &CallContext, called_tile: Tile) -> CallJudgement {
             ctx.state.opened_all_inside,
         ) && !(ctx.config.yaku_calls == Some(YakuCallStyle::Broad)
             && straight_route(ctx.state, &hand_after, &melds_after).is_some())
+            && keeps_aim != Some(true)
             && ctx.config.applies(HeuristicGroup::NoYakuCall)
         {
             return CallJudgement::Forbid;
@@ -1692,6 +1733,13 @@ pub fn judge_chi(ctx: &CallContext, called_tile: Tile, hand_tiles: [Tile; 2]) ->
     }
 
     if let Some((hand_after, melds_after)) = hand_after_chi(ctx.state, called_tile, hand_tiles) {
+        // #401: no call that rules out the aim; one that keeps a yaku aim
+        // has its yaku prospect.
+        let keeps_aim = call_keeps_aim(ctx, &hand_after, &melds_after);
+        if keeps_aim == Some(false) {
+            return CallJudgement::Forbid;
+        }
+
         if !has_yaku_prospect_with_rules(
             &hand_after,
             &melds_after,
@@ -1702,6 +1750,7 @@ pub fn judge_chi(ctx: &CallContext, called_tile: Tile, hand_tiles: [Tile; 2]) ->
             ctx.state.opened_all_inside,
         ) && !(ctx.config.yaku_calls == Some(YakuCallStyle::Broad)
             && straight_route(ctx.state, &hand_after, &melds_after).is_some())
+            && keeps_aim != Some(true)
             && ctx.config.applies(HeuristicGroup::NoYakuCall)
         {
             return CallJudgement::Forbid;
@@ -1763,6 +1812,10 @@ pub(crate) fn is_keishiki_call(
     }
     let before = Hand::new_with_melds(state.my_hand.clone(), state.my_melds_for_analysis(), None);
     if calc_shanten_number(&before).is_ready_or_won() {
+        return false;
+    }
+    // #401: not even a formal tenpai takes a call that rules out the aim.
+    if call_keeps_aim(ctx, hand_after, melds_after) == Some(false) {
         return false;
     }
 
