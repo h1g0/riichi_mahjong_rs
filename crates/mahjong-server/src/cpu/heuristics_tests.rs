@@ -1307,30 +1307,107 @@ fn test_keishiki_tenpai_weights_at_endgame() {
 
 // --- Endgame and score situation (#183-#191) ---
 
+fn candidate_from(hand: &[u32], tile: u32, safety: f64) -> DiscardCandidate {
+    let hand = Hand::new(tiles(hand), None);
+    DiscardCandidate {
+        tile: Tile::new(tile),
+        shanten: calc_shanten_number(&hand),
+        acceptance_count: 0,
+        estimated_value: 0.0,
+        safety,
+    }
+}
+
+/// 13 tiles left after the discard: tenpai on M3/M6.
+const TENPAI_AFTER: [u32; 13] = [
+    Tile::M1,
+    Tile::M2,
+    Tile::M3,
+    Tile::P4,
+    Tile::P5,
+    Tile::P6,
+    Tile::S7,
+    Tile::S8,
+    Tile::S9,
+    Tile::Z1,
+    Tile::Z1,
+    Tile::M4,
+    Tile::M5,
+];
+
+/// 13 tiles left after the discard: one step from tenpai.
+const ONE_SHANTEN_AFTER: [u32; 13] = [
+    Tile::M1,
+    Tile::M2,
+    Tile::M3,
+    Tile::P4,
+    Tile::P5,
+    Tile::P6,
+    Tile::S7,
+    Tile::S8,
+    Tile::S9,
+    Tile::Z1,
+    Tile::Z2,
+    Tile::M4,
+    Tile::M5,
+];
+
+/// Base shanten term of `select_best_discard` plus the last-discard bonus.
+fn last_discard_score(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
+    -f64::from(c.shanten.as_i32()) * 100.0 + last_discard_safety_bonus(ctx, c)
+}
+
 #[test]
-fn test_last_discard_safety_bonus() {
-    // #186: the final discard weighs safety even while attacking.
-    let mut candidate = make_candidate(Tile::M5);
-    candidate.safety = 1.0;
+fn test_last_discard_needs_no_draw_left() {
+    // #407: the bonus applies from the CPU's last discard, not only to
+    // whoever draws the last tile; with or without a threat.
     let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
-
-    // With wall left, no adjustment.
+    let candidate = candidate_from(&ONE_SHANTEN_AFTER, Tile::M9, 1.0);
     let mut state = CpuGameState::new();
-    state.remaining_tiles = 10;
-    state.player_riichi[1] = true;
-    let ctx = attack_ctx(&state, &config);
-    assert_eq!(last_discard_safety_bonus(&ctx, &candidate), 0.0);
+    let bonus =
+        |state: &CpuGameState| last_discard_safety_bonus(&attack_ctx(state, &config), &candidate);
 
-    // Empty wall + a riichi: adjusted even while attacking.
-    state.remaining_tiles = 0;
-    let ctx = attack_ctx(&state, &config);
-    assert_eq!(last_discard_safety_bonus(&ctx, &candidate), 200.0);
+    state.remaining_tiles = 4; // one more draw to come
+    assert_eq!(bonus(&state), 0.0);
+    for remaining in 0..=3 {
+        state.remaining_tiles = remaining;
+        assert!(bonus(&state) > 0.0, "{remaining} left");
+    }
 
-    // No threat, no adjustment.
+    state.three_player = true;
+    state.remaining_tiles = 3;
+    assert_eq!(bonus(&state), 0.0);
+    state.remaining_tiles = 2;
+    assert!(bonus(&state) > 0.0);
+
+    // A riichi hand has no choice.
+    state.is_riichi = true;
+    assert_eq!(bonus(&state), 0.0);
+}
+
+#[test]
+fn test_last_discard_weighs_tenpai_against_safety() {
+    // #407: shape is worthless on the last discard; keeping tenpai still
+    // pays, but not for an off-suji inside tile against a genbutsu.
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
     let mut state = CpuGameState::new();
-    state.remaining_tiles = 0;
+    state.remaining_tiles = 2;
     let ctx = attack_ctx(&state, &config);
-    assert_eq!(last_discard_safety_bonus(&ctx, &candidate), 0.0);
+    let score = |hand: &[u32], safety: f64| {
+        last_discard_score(&ctx, &candidate_from(hand, Tile::M9, safety))
+    };
+
+    // Any non-tenpai shape scores the same at equal safety.
+    let mut far = ONE_SHANTEN_AFTER;
+    far[11] = Tile::S1;
+    assert_eq!(score(&ONE_SHANTEN_AFTER, 0.5), score(&far, 0.5));
+
+    // A safer tile beats a slightly safer shape...
+    assert!(score(&ONE_SHANTEN_AFTER, 1.0) > score(&ONE_SHANTEN_AFTER, 0.75));
+    // ...tenpai with a suji tile beats folding with a genbutsu...
+    assert!(score(&TENPAI_AFTER, 0.75) > score(&ONE_SHANTEN_AFTER, 1.0));
+    // ...but not tenpai with an off-suji inside tile.
+    assert!(score(&TENPAI_AFTER, 0.15) < score(&ONE_SHANTEN_AFTER, 1.0));
 }
 
 #[test]

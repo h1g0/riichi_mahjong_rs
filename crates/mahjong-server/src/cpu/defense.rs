@@ -53,25 +53,34 @@ pub struct Threat {
     pub kokushi_alert: bool,
 }
 
+/// Wall size at or below which the hand counts as late: #183 folds hands
+/// two or more steps from tenpai, and opponents showing no sign may still
+/// be tenpai (#408).
+pub(crate) const LATE_HAND_TILES: usize = 12;
+
+/// Threat weight of an opponent showing no tenpai sign late in the hand
+/// (#408): a quiet tenpai is possible but far from certain.
+const LATENT_THREAT_WEIGHT: f64 = 0.3;
+
 /// Evaluates a tile's safety, 0.0 (most dangerous) to 1.0 (safest).
 ///
 /// Takes the minimum safety against every opponent threat. With
 /// heuristics off, only riichi players count as threats (the legacy
-/// behaviour).
+/// behaviour). Late in the hand, with [`HeuristicGroup::LatentThreat`]
+/// and no threat shown, every opponent counts as a weak one (#408).
 pub fn evaluate_safety(tile: Tile, state: &CpuGameState, config: &CpuConfig) -> f64 {
     let my_idx = CpuGameState::wind_to_index(state.my_seat_wind);
     let strict = config.uses(HeuristicGroup::ReadingDetail) && config.level >= CpuLevel::Normal;
+    let opponents = (0..state.player_count()).filter(|&i| i != my_idx);
 
     let mut min_safety = 1.0f64;
+    let mut any_threat = false;
 
-    for i in 0..4 {
-        if i == my_idx {
-            continue;
-        }
-
+    for i in opponents.clone() {
         let Some(threat) = assess_threat(state, i, config) else {
             continue;
         };
+        any_threat = true;
 
         // A riichi player is also furiten on every tile that passed them.
         let mut safe_tiles = state.all_discards[i].clone();
@@ -86,6 +95,27 @@ pub fn evaluate_safety(tile: Tile, state: &CpuGameState, config: &CpuConfig) -> 
             strict,
         );
         min_safety = min_safety.min(safety);
+    }
+
+    if !any_threat
+        && config.uses(HeuristicGroup::LatentThreat)
+        && state.remaining_tiles <= LATE_HAND_TILES
+    {
+        let latent = Threat {
+            weight: LATENT_THREAT_WEIGHT,
+            ..Threat::default()
+        };
+        for i in opponents {
+            let safety = evaluate_safety_against_threat(
+                tile,
+                &state.all_discards[i],
+                state,
+                Wind::from_index(i),
+                &latent,
+                strict,
+            );
+            min_safety = min_safety.min(safety);
+        }
     }
 
     min_safety
@@ -1003,9 +1033,42 @@ mod tests {
 
     #[test]
     fn test_evaluate_safety_no_riichi_returns_1() {
-        let state = CpuGameState::new();
+        let mut state = CpuGameState::new();
+        state.remaining_tiles = 40;
         let safety = evaluate_safety(Tile::new(Tile::M5), &state, &test_config());
         assert_eq!(safety, 1.0);
+    }
+
+    #[test]
+    fn test_latent_threat_late_in_the_hand() {
+        // #408: with no threat shown, late tiles are rated against all
+        // three opponents at a low weight.
+        let mut state = CpuGameState::new();
+        state.my_seat_wind = Wind::East;
+        for discards in state.all_discards.iter_mut().skip(1) {
+            *discards = tiles(&[Tile::S5]);
+        }
+        let config = test_config();
+        let safety = |state: &CpuGameState, t: TileType, config: &CpuConfig| {
+            evaluate_safety(Tile::new(t), state, config)
+        };
+
+        state.remaining_tiles = LATE_HAND_TILES + 1;
+        assert_eq!(safety(&state, Tile::P5, &config), 1.0);
+
+        state.remaining_tiles = LATE_HAND_TILES;
+        assert_eq!(safety(&state, Tile::S5, &config), 1.0);
+        let musuji = safety(&state, Tile::P5, &config);
+        assert!(musuji < 0.8, "{musuji}");
+        let mut riichi = state.clone();
+        riichi.player_riichi[1] = true;
+        assert!(
+            musuji > safety(&riichi, Tile::P5, &config),
+            "weaker than a riichi"
+        );
+
+        let without = config.clone().without_group(HeuristicGroup::LatentThreat);
+        assert_eq!(safety(&state, Tile::P5, &without), 1.0);
     }
 
     #[test]
@@ -1013,6 +1076,7 @@ mod tests {
         let mut state = CpuGameState::new();
         state.my_seat_wind = Wind::East;
         state.player_riichi[0] = true; // our own riichi
+        state.remaining_tiles = 40;
         let safety = evaluate_safety(Tile::new(Tile::M5), &state, &test_config());
         assert_eq!(safety, 1.0);
     }

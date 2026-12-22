@@ -561,7 +561,7 @@ impl CpuClient {
         // up): with few draws left, a 2+ shanten hand never pushes,
         // regardless of threats or value.
         if self.config.uses(HeuristicGroup::EndgameFold)
-            && self.state.remaining_tiles <= 12
+            && self.state.remaining_tiles <= super::defense::LATE_HAND_TILES
             && shanten >= 2
         {
             return false;
