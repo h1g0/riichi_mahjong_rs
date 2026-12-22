@@ -219,7 +219,12 @@ impl HeuristicGroup {
         // 0.014 worse on another seed. It won 0.8 points less often, with
         // fewer calls.
         HeuristicGroup::FormAim,
-        // #399: not measured yet.
+        // #399: in place of #170's five-han line, +0.000 ± 0.004 in
+        // average placement and 23 ± 36 points a game fewer (2,000
+        // pairs); +0.001 ± 0.005 and 26 ± 45 points fewer on another
+        // seed. It declared riichi 0.1 points less often. Against no
+        // damaten rule at all it was 0.003 ± 0.004 worse in average
+        // placement and 76 ± 33 points a game fewer.
         HeuristicGroup::DamaTier,
     ];
 }
@@ -2303,7 +2308,7 @@ const MANGAN_BASE_POINTS: u32 = 2000;
 /// Whether a damaten ron is worth mangan or more and riichi's one han
 /// would not raise its base points (#399). Riichi adds no fu to a closed
 /// ron, so the fu stay. Base points rather than [`ScoreRank`] decide,
-/// since without kiriage mangan 4 han 40 fu is still a capped mangan.
+/// since without mangan rounding up 4 han 40 fu is still a capped mangan.
 fn riichi_adds_no_tier(state: &CpuGameState, ron: &RonEstimate) -> bool {
     let base = |han| {
         let rank = determine_rank_with_rules(

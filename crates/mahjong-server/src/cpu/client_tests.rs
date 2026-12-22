@@ -3081,7 +3081,7 @@ fn test_aim_is_strong_only_and_reset_each_hand() {
 #[test]
 fn test_new_with_rules_carries_the_score_tier_rules() {
     // #399: the riichi judgement compares score tiers, which depend on
-    // kiriage mangan and counted yakuman.
+    // mangan rounding up and counted yakuman.
     let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
     let cpu = CpuClient::new_with_rules(config.clone(), &Settings::new(), 0);
     assert!(cpu.state.kiriage_mangan);

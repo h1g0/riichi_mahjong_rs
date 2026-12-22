@@ -1794,12 +1794,12 @@ fn ron_estimate(han: u32, fu: u32) -> RonEstimate {
 #[test]
 fn test_riichi_adds_no_tier_follows_the_issue_table() {
     // #399: each row of the issue's table, under the default rules
-    // (kiriage mangan and counted yakuman on).
+    // (mangan rounding up and counted yakuman on).
     let state = CpuGameState::new();
     let rows = [
-        (4, 30, true),   // mangan by kiriage -> 5 han mangan: damaten
+        (4, 30, true),   // mangan by rounding up -> 5 han mangan: damaten
         (4, 40, true),   // mangan -> mangan
-        (3, 60, true),   // mangan by kiriage -> 4 han mangan
+        (3, 60, true),   // mangan by rounding up -> 4 han mangan
         (5, 30, false),  // mangan -> haneman
         (6, 30, true),   // haneman -> haneman
         (7, 30, false),  // haneman -> baiman
@@ -1829,7 +1829,7 @@ fn test_riichi_adds_no_tier_follows_the_issue_table() {
 
 #[test]
 fn test_riichi_adds_no_tier_follows_the_rules() {
-    // #399: without kiriage mangan, 4 han 30 fu is 7,700 and riichi makes
+    // #399: without mangan rounding up, 4 han 30 fu is 7,700 and riichi makes
     // it a mangan, while 4 han 40 fu is a capped mangan either way.
     let mut state = CpuGameState::new();
     state.kiriage_mangan = false;
@@ -1856,8 +1856,9 @@ fn dama_tier_judgements(state: &CpuGameState) -> (RiichiJudgement, RiichiJudgeme
 #[test]
 fn test_dama_tier_stays_closed_on_a_four_han_mangan() {
     // #399: tanyao, pinfu and two dora is 4 han 30 fu, a mangan by
-    // kiriage, and riichi only makes it a 5 han mangan. #170 counts four
-    // han and lets the good shape declare (#169); DamaTier stays closed.
+    // rounding up, and riichi only makes it a 5 han mangan. #170 counts
+    // four han and lets the good shape declare (#169); DamaTier stays
+    // closed.
     let mut state = riichi_state(&GOOD_SHAPE_TENPAI, Tile::Z3);
     state.dora_indicators = vec![Tile::new(Tile::S7)]; // two S8
     assert_eq!(
@@ -1865,7 +1866,7 @@ fn test_dama_tier_stays_closed_on_a_four_han_mangan() {
         (RiichiJudgement::Declare, RiichiJudgement::Damaten)
     );
 
-    // Without kiriage mangan the hand is 7,700 and riichi makes it a
+    // Without mangan rounding up the hand is 7,700 and riichi makes it a
     // mangan, so it declares.
     state.kiriage_mangan = false;
     assert_eq!(
