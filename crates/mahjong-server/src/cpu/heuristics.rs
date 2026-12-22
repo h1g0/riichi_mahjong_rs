@@ -172,6 +172,9 @@ heuristic_groups! {
     /// not raise a mangan-or-better hand's tier, rather than from five han
     /// up (#399). Off by default.
     DamaTier,
+    /// Among discards that leave the same acceptance, keep the shape that
+    /// can draw dora (#454, normal+). Off by default.
+    DoraAcceptance,
 }
 
 impl HeuristicGroup {
@@ -226,6 +229,13 @@ impl HeuristicGroup {
         // damaten rule at all it was 0.003 ± 0.004 worse in average
         // placement and 76 ± 33 points a game fewer.
         HeuristicGroup::DamaTier,
+        // #454: +0.004 ± 0.008 in average placement, and 78 ± 66 points a
+        // game more, than without it (2,000 pairs). Each dora draw counted
+        // a tenth of a tile, a tie-break only, it was 0.003 ± 0.004 worse
+        // and 6 ± 37 points fewer; counted three tiles, 0.004 ± 0.010
+        // worse and 32 ± 86 points more. Wins were worth 9 to 31 points
+        // more, and won about as often.
+        HeuristicGroup::DoraAcceptance,
     ];
 }
 
@@ -378,6 +388,13 @@ pub const DISCARD_HEURISTICS: &[DiscardHeuristic] = &[
         group: HeuristicGroup::YakuAim,
         apply: yaku_aim_penalty,
     },
+    // #454: keep the shapes that can draw dora (normal+).
+    DiscardHeuristic {
+        name: "dora-acceptance",
+        min_level: CpuLevel::Normal,
+        group: HeuristicGroup::DoraAcceptance,
+        apply: dora_acceptance_bonus,
+    },
     // #415: no live honour into yakuman signs (weak+).
     DiscardHeuristic {
         name: "yakuman-guard",
@@ -511,6 +528,46 @@ fn dora_protection_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
         }
     }
     -(dora_count as f64) * 12.0
+}
+
+/// Ordinary acceptance tiles that a live dora advancing the hand counts
+/// for on top of itself (#454). 0.1 and 3 measured no better.
+const DORA_ACCEPTANCE_WEIGHT: f64 = 1.0;
+
+/// #454: among discards that leave the same acceptance, keep the shape
+/// that can draw dora.
+///
+/// Each live copy of a dora that would advance the hand after this
+/// discard counts [`DORA_ACCEPTANCE_WEIGHT`] more ordinary acceptance
+/// tiles. A tile that two indicators make dora counts twice. Red fives
+/// are not counted. No adjustment while defending, where safety must win.
+fn dora_acceptance_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
+    if !ctx.attacking || ctx.state.dora_indicators.is_empty() {
+        return 0.0;
+    }
+    let mut remaining = ctx.state.my_hand.clone();
+    if let Some(drawn) = ctx.state.my_drawn {
+        remaining.push(drawn);
+    }
+    let Some(pos) = remaining.iter().position(|t| *t == c.tile) else {
+        return 0.0;
+    };
+    remaining.remove(pos);
+    let melds = ctx.state.my_melds_for_analysis();
+    let visible = ctx.state.visible_tile_counts();
+    let live: u32 = ctx
+        .state
+        .dora_indicators
+        .iter()
+        .map(|indicator| dora_indicator_to_dora_in(indicator.get(), ctx.state.three_player))
+        .filter_map(|dora| {
+            let live = 4u32.saturating_sub(u32::from(visible[dora as usize]));
+            let hand =
+                Hand::new_with_melds(remaining.clone(), melds.clone(), Some(Tile::new(dora)));
+            (live > 0 && calc_shanten_number(&hand) < c.shanten).then_some(live)
+        })
+        .sum();
+    f64::from(live) * DORA_ACCEPTANCE_WEIGHT * ctx.config.params.speed_weight
 }
 
 /// #173/#174/#176: when defending, safety dominates (full fold).
