@@ -196,6 +196,69 @@ fn test_switched_off_group_is_skipped_in_discard_adjustment() {
     assert_eq!(discard_adjustment_with(&heuristics, &ctx, &candidate), 1.0);
 }
 
+thread_local! {
+    /// Calls of [`counted_bonus`] on this thread.
+    static COUNTED_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn counted_bonus(_: &DiscardContext, _: &DiscardCandidate) -> f64 {
+    COUNTED_CALLS.with(|n| n.set(n.get() + 1));
+    1.0
+}
+
+#[test]
+fn test_group_that_is_off_is_not_computed() {
+    // Review of #456: a group that is off, by default or switched off, is
+    // skipped before its calculation runs, so the default CPU does not
+    // pay for #454's shanten searches. A group that is on and has a say
+    // is still recorded (#410).
+    let heuristics = [
+        fixed_bonus_heuristic(
+            "dora-acceptance",
+            CpuLevel::Weak,
+            HeuristicGroup::DoraAcceptance,
+            counted_bonus,
+        ),
+        fixed_bonus_heuristic(
+            "pair-rule",
+            CpuLevel::Weak,
+            HeuristicGroup::SolePair,
+            counted_bonus,
+        ),
+    ];
+    let state = CpuGameState::new();
+    let candidate = make_candidate(Tile::M1);
+    let default = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let both = group_bit(HeuristicGroup::DoraAcceptance) | group_bit(HeuristicGroup::SolePair);
+    for (config, calls, recorded) in [
+        (default.clone(), 1, group_bit(HeuristicGroup::SolePair)),
+        (
+            default.clone().without_group(HeuristicGroup::SolePair),
+            0,
+            0,
+        ),
+        (
+            default.clone().with_group(HeuristicGroup::DoraAcceptance),
+            2,
+            both,
+        ),
+    ] {
+        let ctx = DiscardContext {
+            state: &state,
+            config: &config,
+            attacking: true,
+        };
+        COUNTED_CALLS.with(|n| n.set(0));
+        take_applied_groups();
+        assert_eq!(
+            discard_adjustment_with(&heuristics, &ctx, &candidate),
+            f64::from(calls)
+        );
+        assert_eq!(COUNTED_CALLS.with(|n| n.get()), calls);
+        assert_eq!(take_applied_groups() & both, recorded);
+    }
+}
+
 // --- Discard heuristics ---
 
 fn attack_ctx<'a>(state: &'a CpuGameState, config: &'a CpuConfig) -> DiscardContext<'a> {
@@ -4471,4 +4534,91 @@ fn test_chase_riichi_yakuless_on_the_live_waits_declares() {
         chase_judgement(&state, ChaseRiichiStyle::Damaten),
         RiichiJudgement::Damaten
     );
+}
+
+/// 34m 67m 456p 789p 34s 99s with the 9s drawn: 34m or 67m must go, and
+/// either leaves 16 tiles of acceptance (#454).
+const TWO_SIDED_CHOICE: [u32; 13] = [
+    Tile::M3,
+    Tile::M4,
+    Tile::M6,
+    Tile::M7,
+    Tile::P4,
+    Tile::P5,
+    Tile::P6,
+    Tile::P7,
+    Tile::P8,
+    Tile::P9,
+    Tile::S3,
+    Tile::S4,
+    Tile::S9,
+];
+
+/// The Strong CPU's discard from `hand` plus a drawn 9s, under `indicator`.
+fn dora_acceptance_discard(hand: &[u32], indicator: u32, config: &CpuConfig) -> TileType {
+    use crate::cpu::evaluator::{evaluate_discards, select_best_discard};
+    let mut state = riichi_state(hand, Tile::S9);
+    state.dora_indicators = vec![Tile::new(indicator)];
+    let candidates = evaluate_discards(&state, config);
+    select_best_discard(&candidates, config, true, &state)
+        .expect("a discard")
+        .get()
+}
+
+#[test]
+fn test_dora_acceptance_keeps_the_shape_that_draws_dora() {
+    // #454: with 2m dora, 34m stays and 67m goes; with 8m dora, the
+    // reverse. Without the group the tie goes to the first tile in hand
+    // order, whatever the dora.
+    let default = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let config = default.clone().with_group(HeuristicGroup::DoraAcceptance);
+    let mut reordered = TWO_SIDED_CHOICE;
+    reordered[..4].copy_from_slice(&[Tile::M6, Tile::M7, Tile::M3, Tile::M4]);
+    for hand in [TWO_SIDED_CHOICE, reordered] {
+        let from_67 = dora_acceptance_discard(&hand, Tile::M1, &config);
+        assert!(matches!(from_67, Tile::M6 | Tile::M7), "dora 2m: {from_67}");
+        let from_34 = dora_acceptance_discard(&hand, Tile::M7, &config);
+        assert!(matches!(from_34, Tile::M3 | Tile::M4), "dora 8m: {from_34}");
+    }
+
+    // Off by default.
+    assert!(!default.uses(HeuristicGroup::DoraAcceptance));
+    assert_eq!(
+        dora_acceptance_discard(&TWO_SIDED_CHOICE, Tile::M1, &default),
+        Tile::M3
+    );
+    assert_eq!(
+        dora_acceptance_discard(&reordered, Tile::M1, &default),
+        Tile::M6
+    );
+}
+
+#[test]
+fn test_dora_acceptance_counts_only_live_draws_that_advance() {
+    // #454: discarding 6m leaves 34m, which a 2m advances: 4 live dora,
+    // worth 4 more acceptance tiles at Balanced's speed weight.
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let mut state = riichi_state(&TWO_SIDED_CHOICE, Tile::S9);
+    state.dora_indicators = vec![Tile::new(Tile::M1)];
+    let bonus = |state: &CpuGameState, tile: u32, attacking: bool| {
+        let ctx = DiscardContext {
+            state,
+            config: &config,
+            attacking,
+        };
+        let candidate = crate::cpu::evaluator::evaluate_discards(state, &config)
+            .into_iter()
+            .find(|c| c.tile.get() == tile)
+            .expect("a candidate");
+        dora_acceptance_bonus(&ctx, &candidate)
+    };
+    let per_tile = DORA_ACCEPTANCE_WEIGHT * config.params.speed_weight;
+    assert_eq!(bonus(&state, Tile::M6, true), 4.0 * per_tile);
+    // Discarding 3m leaves 4m, which a 2m does not advance.
+    assert_eq!(bonus(&state, Tile::M3, true), 0.0);
+    // Dora already seen are not drawn.
+    state.all_discards[1] = tiles(&[Tile::M2, Tile::M2, Tile::M2]);
+    assert_eq!(bonus(&state, Tile::M6, true), per_tile);
+    // While defending, safety alone decides.
+    assert_eq!(bonus(&state, Tile::M6, false), 0.0);
 }
