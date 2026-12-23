@@ -164,6 +164,14 @@ cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 N
 同じ牌山を席を入れ替えて 2 回打つので、配牌やツモの運は打ち消し合います。
 それでも、平均着順で数百分の 1 程度の差を見分けるには数千ペアが必要です。
 
+対局は東風戦です。スレッド数の直後に `--hanchan` を書くと、半荘戦（東南戦）で
+打ちます。1 対局の時間は約 2 倍になり、南場がある分、後半やオーラスの判断をする
+定石の出番が増えます。
+
+```sh
+cargo run -p mahjong-server --release --example heuristic_ablation -- 1000 3 8 --hanchan NoYakuCall
+```
+
 グループを外すと、同じ打ち方をする元のロジック（`should_pon` の役牌のポンなど）も
 止まるので、外した CPU はその打ち方自体をしなくなります。それでも 2 つのグループが
 同じ打ち方をすることはあり、その場合はどちらか 1 つだけを外しても、打ち方が効いて

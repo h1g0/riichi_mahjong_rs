@@ -2,7 +2,7 @@
 //!
 //! Usage:
 //! ```sh
-//! cargo run -p mahjong-server --release --example heuristic_ablation -- <pairs> <seed> <threads> [--base <groups>] <groups>...
+//! cargo run -p mahjong-server --release --example heuristic_ablation -- <pairs> <seed> <threads> [--hanchan] [--base <groups>] <groups>...
 //! ```
 //!
 //! `<groups>` is a `HeuristicGroup` variant name such as `NoYakuCall`,
@@ -11,7 +11,7 @@
 //! two identical CPUs. For each, the full Strong/Balanced CPU (F) plays CPUs
 //! missing those groups (X). Every pair of games uses the same walls twice,
 //! seated [F, X, F, X] and then [X, F, X, F], so luck of the draw cancels
-//! out.
+//! out. Games are East-only; `--hanchan` plays East-South games (#457).
 //!
 //! `--base` makes its changes in both CPUs. Where two groups make the same
 //! play, switching off one alone shows little; `--base Mawashi Keishiki`
@@ -54,9 +54,9 @@ use mahjong_server::cpu::client::{
 };
 use mahjong_server::cpu::heuristics::HeuristicGroup;
 use mahjong_server::simulation::{CpuStats, SimulationConfig, SimulationStats, run_simulation};
-use mahjong_server::table::GameSettings;
+use mahjong_server::table::{GameLength, GameSettings};
 
-const USAGE: &str = "usage: heuristic_ablation <pairs> <seed> <threads> [--base <groups>] <groups>...\n\
+const USAGE: &str = "usage: heuristic_ablation <pairs> <seed> <threads> [--hanchan] [--base <groups>] <groups>...\n\
 groups: aa, all, or HeuristicGroup names, on=<HeuristicGroup>,\n\
 calls=<closed|value|closer|wider>, yaku=<settled|kuitan|prospect|broad> and\n\
 chase=<always|damaten|mangan|not-top|last|good-shape|shape-or-mangan> joined with +";
@@ -78,6 +78,11 @@ fn main() -> ExitCode {
 
     let mut full = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
     let mut names = &args[3..];
+    let mut settings = GameSettings::default();
+    if names.first().is_some_and(|a| a == "--hanchan") {
+        settings.length = GameLength::Hanchan;
+        names = &names[1..];
+    }
     let mut base = None;
     if names.first().is_some_and(|a| a == "--base") {
         let Some(changes) = names.get(1).and_then(|spec| parse_changes(spec)) else {
@@ -102,9 +107,12 @@ fn main() -> ExitCode {
             }
         }
     }
-    let base = base.map(|b| format!("\tbase={b}")).unwrap_or_default();
+    // Fields after the name that describe the run.
+    let mut run = base.map(|b| format!("\tbase={b}")).unwrap_or_default();
+    if settings.length == GameLength::Hanchan {
+        run.push_str("\tlength=hanchan");
+    }
 
-    let settings = GameSettings::default();
     let mut out = std::io::stdout().lock();
     for (name, ablated) in ablated {
         let start = std::time::Instant::now();
@@ -112,7 +120,7 @@ fn main() -> ExitCode {
         let summary = summarize(&results);
         writeln!(
             out,
-            "{name}{base}\tpairs={}\tfail={failures}\tsecs={:.0}\t{summary}",
+            "{name}{run}\tpairs={}\tfail={failures}\tsecs={:.0}\t{summary}",
             results.len(),
             start.elapsed().as_secs_f64()
         )

@@ -164,6 +164,14 @@ and `all` switches off every heuristic. Each pair plays the same walls twice
 with the seats swapped, so the luck of the draw cancels out; even so, effects of
 a few hundredths of a placement need thousands of pairs.
 
+Games are East-only. `--hanchan`, right after the number of threads, plays
+East-South games instead. Each takes about twice as long, and the South round
+gives rules about the game's second half and final hand more hands to act in:
+
+```sh
+cargo run -p mahjong-server --release --example heuristic_ablation -- 1000 3 8 --hanchan NoYakuCall
+```
+
 A group that is switched off also stops base logic that makes the same play,
 such as the value-honour pon in `should_pon`, so the CPU without it lacks the
 play itself. Two groups can still make the same play, and then switching off
