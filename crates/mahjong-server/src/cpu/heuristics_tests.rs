@@ -196,6 +196,69 @@ fn test_switched_off_group_is_skipped_in_discard_adjustment() {
     assert_eq!(discard_adjustment_with(&heuristics, &ctx, &candidate), 1.0);
 }
 
+thread_local! {
+    /// Calls of [`counted_bonus`] on this thread.
+    static COUNTED_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn counted_bonus(_: &DiscardContext, _: &DiscardCandidate) -> f64 {
+    COUNTED_CALLS.with(|n| n.set(n.get() + 1));
+    1.0
+}
+
+#[test]
+fn test_group_that_is_off_is_not_computed() {
+    // Review of #456: a group that is off, by default or switched off, is
+    // skipped before its calculation runs, so the default CPU does not
+    // pay for #454's shanten searches. A group that is on and has a say
+    // is still recorded (#410).
+    let heuristics = [
+        fixed_bonus_heuristic(
+            "dora-acceptance",
+            CpuLevel::Weak,
+            HeuristicGroup::DoraAcceptance,
+            counted_bonus,
+        ),
+        fixed_bonus_heuristic(
+            "pair-rule",
+            CpuLevel::Weak,
+            HeuristicGroup::SolePair,
+            counted_bonus,
+        ),
+    ];
+    let state = CpuGameState::new();
+    let candidate = make_candidate(Tile::M1);
+    let default = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let both = group_bit(HeuristicGroup::DoraAcceptance) | group_bit(HeuristicGroup::SolePair);
+    for (config, calls, recorded) in [
+        (default.clone(), 1, group_bit(HeuristicGroup::SolePair)),
+        (
+            default.clone().without_group(HeuristicGroup::SolePair),
+            0,
+            0,
+        ),
+        (
+            default.clone().with_group(HeuristicGroup::DoraAcceptance),
+            2,
+            both,
+        ),
+    ] {
+        let ctx = DiscardContext {
+            state: &state,
+            config: &config,
+            attacking: true,
+        };
+        COUNTED_CALLS.with(|n| n.set(0));
+        take_applied_groups();
+        assert_eq!(
+            discard_adjustment_with(&heuristics, &ctx, &candidate),
+            f64::from(calls)
+        );
+        assert_eq!(COUNTED_CALLS.with(|n| n.get()), calls);
+        assert_eq!(take_applied_groups() & both, recorded);
+    }
+}
+
 // --- Discard heuristics ---
 
 fn attack_ctx<'a>(state: &'a CpuGameState, config: &'a CpuConfig) -> DiscardContext<'a> {

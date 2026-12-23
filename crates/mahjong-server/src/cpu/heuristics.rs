@@ -1055,9 +1055,11 @@ pub fn discard_adjustment(ctx: &DiscardContext, candidate: &DiscardCandidate) ->
 
 /// Sums adjustments from an explicit registry.
 ///
-/// Heuristics above the CPU's level, or in a group switched off with
-/// [`CpuConfig::without_group`], are skipped; `heuristics_enabled` false
-/// disables everything (for A/B comparison).
+/// Heuristics above the CPU's level, or in a group that is off (switched
+/// off with [`CpuConfig::without_group`] or in
+/// [`HeuristicGroup::OFF_BY_DEFAULT`]), are skipped without being
+/// computed; `heuristics_enabled` false disables everything (for A/B
+/// comparison).
 fn discard_adjustment_with(
     heuristics: &[DiscardHeuristic],
     ctx: &DiscardContext,
@@ -1068,7 +1070,9 @@ fn discard_adjustment_with(
     }
     heuristics
         .iter()
-        .filter(|h| ctx.config.level >= h.min_level)
+        // Checking the group only after `apply` made the default CPU run
+        // the shanten searches of groups that are off, such as #454.
+        .filter(|h| ctx.config.level >= h.min_level && ctx.config.uses(h.group))
         .map(|h| {
             // A non-zero adjustment means the heuristic had a say (#410).
             let adjustment = (h.apply)(ctx, candidate);
