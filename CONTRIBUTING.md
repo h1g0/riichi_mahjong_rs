@@ -182,6 +182,17 @@ either one alone shows little even when the play matters. Measure them together
 cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 --base Mawashi Keishiki
 ```
 
+A group can also cover part of another. `RouteLock` keeps discards to the
+route `preferred_form` chooses, and each rule that chooses it has a group of
+its own: `FewPairsStandard` (#154), `CompositeStandard` (#155) and
+`StiffSevenPairs` (#156). Switching one of them off lifts the route lock only
+from the hands that rule decides; switching `RouteLock` off lifts it from every
+hand:
+
+```sh
+cargo run -p mahjong-server --release --example heuristic_ablation -- 1000 3 8 --hanchan FewPairsStandard CompositeStandard StiffSevenPairs
+```
+
 A group that plays weaker than the CPU without it can stay in the code,
 switched off by default, so that it can be measured again when the logic around
 it changes. List it in `HeuristicGroup::OFF_BY_DEFAULT` with the measurement

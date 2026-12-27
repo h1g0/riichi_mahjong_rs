@@ -84,7 +84,20 @@ heuristic_groups! {
     /// Break up surplus pairs (#150).
     ExcessPairs,
     /// Discard along the chosen route, seven pairs or standard (#154-#156).
+    /// The rules of #154, #155 and #156 that choose the route also have a
+    /// group each, which switches off only the hands that rule decides
+    /// (#460).
     RouteLock,
+    /// Under [`HeuristicGroup::RouteLock`], keep to the standard form with
+    /// fewer than four pairs (#154).
+    FewPairsStandard,
+    /// Under [`HeuristicGroup::RouteLock`], keep to the standard form with
+    /// four or more pairs when it is closer, or when most pairs extend
+    /// sideways (#155).
+    CompositeStandard,
+    /// Under [`HeuristicGroup::RouteLock`], keep to seven pairs when most
+    /// pairs are stiff (#156).
+    StiffSevenPairs,
     /// Aim for, or give up on, Thirteen Orphans (#158-#161).
     Kokushi,
     /// Discard genbutsu first when folding (#173, #174, #176). The mawashi
@@ -1102,8 +1115,49 @@ fn discard_adjustment_with(
 /// `allow_kokushi` false never picks Thirteen Orphans, for a CPU whose
 /// [`HeuristicGroup::Kokushi`] is switched off.
 pub(crate) fn preferred_form(state: &CpuGameState, allow_kokushi: bool) -> Form {
+    preferred_route(state, allow_kokushi).0
+}
+
+/// The rule by which [`preferred_route`] chose the route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RouteRule {
+    /// A meld leaves only the standard form.
+    Melded,
+    /// Thirteen Orphans is viable (#158-#161).
+    ThirteenOrphans,
+    /// Fewer than four pairs (#154).
+    FewPairs,
+    /// Four or more pairs, but the standard form is closer or most pairs
+    /// extend sideways (#155).
+    Composite,
+    /// Five or more pairs, closer than the standard form (#418).
+    ManyPairs,
+    /// Mostly stiff pairs (#156).
+    StiffPairs,
+}
+
+impl RouteRule {
+    /// The group that switches off [`route_lock_bonus`] for the hands this
+    /// rule decides (#460). [`HeuristicGroup::Kokushi`] already gates the
+    /// Thirteen Orphans route. A melded hand, and a seven-pairs route that
+    /// is strictly closer (#418), cost no discard anything: a melded hand
+    /// has only the standard form, and one discard cannot put the standard
+    /// form ahead of a closer seven pairs. A group of their own would
+    /// measure nothing.
+    fn group(self) -> Option<HeuristicGroup> {
+        match self {
+            RouteRule::Melded | RouteRule::ThirteenOrphans | RouteRule::ManyPairs => None,
+            RouteRule::FewPairs => Some(HeuristicGroup::FewPairsStandard),
+            RouteRule::Composite => Some(HeuristicGroup::CompositeStandard),
+            RouteRule::StiffPairs => Some(HeuristicGroup::StiffSevenPairs),
+        }
+    }
+}
+
+/// [`preferred_form`], with the rule that chose it.
+fn preferred_route(state: &CpuGameState, allow_kokushi: bool) -> (Form, RouteRule) {
     if !state.my_melds().is_empty() {
-        return Form::Normal;
+        return (Form::Normal, RouteRule::Melded);
     }
 
     let mut all_tiles = state.my_hand.clone();
@@ -1112,24 +1166,24 @@ pub(crate) fn preferred_form(state: &CpuGameState, allow_kokushi: bool) -> Form 
     }
 
     if allow_kokushi && kokushi_route_viable(state, &all_tiles) {
-        return Form::ThirteenOrphans;
+        return (Form::ThirteenOrphans, RouteRule::ThirteenOrphans);
     }
 
     let pairs = pair_types(state);
     if pairs.len() < 4 {
-        return Form::Normal;
+        return (Form::Normal, RouteRule::FewPairs);
     }
 
     let hand = Hand::new(all_tiles.clone(), None);
     let seven_pairs = calc_shanten_number_by_form(&hand, Form::SevenPairs);
     let normal = calc_shanten_number_by_form(&hand, Form::Normal);
     if seven_pairs > normal {
-        return Form::Normal;
+        return (Form::Normal, RouteRule::Composite);
     }
     // #418: five or more pairs closer than the normal hand, a seven-pairs
     // tenpai included, are past the stage where pair quality decides.
     if pairs.len() >= 5 && seven_pairs < normal {
-        return Form::SevenPairs;
+        return (Form::SevenPairs, RouteRule::ManyPairs);
     }
 
     // Pair quality: mostly stiff pairs leans seven pairs.
@@ -1142,9 +1196,9 @@ pub(crate) fn preferred_form(state: &CpuGameState, allow_kokushi: bool) -> Form 
         .filter(|&&tt| is_stiff_pair(&counts, tt))
         .count();
     if stiff * 2 > pairs.len() {
-        Form::SevenPairs
+        (Form::SevenPairs, RouteRule::StiffPairs)
     } else {
-        Form::Normal
+        (Form::Normal, RouteRule::Composite)
     }
 }
 
@@ -1241,6 +1295,9 @@ fn is_stiff_pair(counts: &[u8; 34], tile_type: TileType) -> bool {
 /// pairs accumulate, so the difference between the route's shanten and
 /// the overall shanten becomes a penalty — effectively ranking discards
 /// by the chosen route's shanten.
+///
+/// The group of the rule that chose the route ([`RouteRule::group`])
+/// must be on as well, so that each rule can be measured alone (#460).
 fn route_lock_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
     if !ctx.attacking {
         return 0.0;
@@ -1248,15 +1305,22 @@ fn route_lock_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
 
     // #401: a yaku aim measures its own distance, and a locked route is
     // not chosen again.
-    let route = match aimed_form(ctx.state, ctx.config) {
+    let (route, rule_group) = match aimed_form(ctx.state, ctx.config) {
         Some(Form::Normal) => return 0.0,
-        Some(route) => route,
-        None => match preferred_form(ctx.state, true) {
-            Form::ThirteenOrphans if !ctx.config.applies(HeuristicGroup::Kokushi) => {
-                preferred_form(ctx.state, false)
+        Some(route) => (route, None),
+        None => {
+            let (route, rule) = match preferred_route(ctx.state, true) {
+                (Form::ThirteenOrphans, _) if !ctx.config.applies(HeuristicGroup::Kokushi) => {
+                    preferred_route(ctx.state, false)
+                }
+                chosen => chosen,
+            };
+            let group = rule.group();
+            if group.is_some_and(|g| !ctx.config.uses(g)) {
+                return 0.0;
             }
-            route => route,
-        },
+            (route, group)
+        }
     };
 
     let mut remaining = ctx.state.my_hand.clone();
@@ -1273,6 +1337,11 @@ fn route_lock_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
     let overall = calc_shanten_number(&hand);
 
     let diff = (target.as_i32() - overall.as_i32()).max(0);
+    // The rule had a say only where its route costs something (#410), as
+    // the registry records RouteLock itself.
+    if let Some(group) = rule_group.filter(|_| diff > 0) {
+        ctx.config.applies(group);
+    }
     -(diff as f64) * 100.0
 }
 

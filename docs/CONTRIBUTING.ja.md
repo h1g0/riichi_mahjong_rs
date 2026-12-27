@@ -182,6 +182,17 @@ cargo run -p mahjong-server --release --example heuristic_ablation -- 1000 3 8 -
 cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 --base Mawashi Keishiki
 ```
 
+あるグループの一部だけを受け持つグループもあります。`RouteLock` は
+`preferred_form` が選んだルートに沿って切らせますが、そのルートを決める
+ルールごとにもグループがあります。`FewPairsStandard`（#154）、
+`CompositeStandard`（#155）、`StiffSevenPairs`（#156）です。どれか 1 つを外すと、
+そのルールがルートを決めた手だけルートの縛りがなくなります。`RouteLock` を
+外すと、すべての手で縛りがなくなります。
+
+```sh
+cargo run -p mahjong-server --release --example heuristic_ablation -- 1000 3 8 --hanchan FewPairsStandard CompositeStandard StiffSevenPairs
+```
+
 外した CPU より弱くなったグループは、既定で無効にしてコードに残せます。周りの
 ロジックが変わったときに測り直すためです。`HeuristicGroup::OFF_BY_DEFAULT` に
 加えて、計測値と issue 番号をコメントに書き、グループの doc コメントには既定で

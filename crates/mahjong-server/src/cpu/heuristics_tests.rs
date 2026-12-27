@@ -886,6 +886,177 @@ fn test_route_lock_follows_seven_pairs_route() {
     assert_eq!(cut_float, 0.0);
 }
 
+// --- The rules that choose the route, one group each (#460) ---
+
+/// A closed hand with a drawn tile.
+fn drawn_hand(hand: &[u32], drawn: u32) -> CpuGameState {
+    let mut state = CpuGameState::new();
+    state.my_hand = tiles(hand);
+    state.my_drawn = Some(Tile::new(drawn));
+    state
+}
+
+/// Three pairs and two shapes: the standard form by #154.
+fn few_pairs_hand() -> CpuGameState {
+    drawn_hand(
+        &[
+            Tile::Z1,
+            Tile::Z1,
+            Tile::Z2,
+            Tile::Z2,
+            Tile::P3,
+            Tile::P3,
+            Tile::M8,
+            Tile::M9,
+            Tile::S4,
+            Tile::S5,
+            Tile::M1,
+            Tile::P9,
+            Tile::S9,
+        ],
+        Tile::M5,
+    )
+}
+
+/// Four pairs that extend sideways: the standard form by #155.
+fn composite_pairs_hand() -> CpuGameState {
+    drawn_hand(
+        &[
+            Tile::M3,
+            Tile::M3,
+            Tile::M5,
+            Tile::M5,
+            Tile::P4,
+            Tile::P4,
+            Tile::P7,
+            Tile::P7,
+            Tile::S5,
+            Tile::S6,
+            Tile::S8,
+            Tile::Z1,
+            Tile::Z6,
+        ],
+        Tile::M9,
+    )
+}
+
+/// Four stiff pairs: seven pairs by #156.
+fn stiff_pairs_hand() -> CpuGameState {
+    drawn_hand(
+        &[
+            Tile::Z1,
+            Tile::Z1,
+            Tile::Z5,
+            Tile::Z5,
+            Tile::M9,
+            Tile::M9,
+            Tile::P1,
+            Tile::P1,
+            Tile::S4,
+            Tile::S5,
+            Tile::S6,
+            Tile::S7,
+            Tile::S8,
+        ],
+        Tile::M2,
+    )
+}
+
+/// Five pairs, seven pairs closer: seven pairs by #418.
+fn many_pairs_hand() -> CpuGameState {
+    let mut state = composite_pairs_hand();
+    state.my_hand[9] = Tile::new(Tile::S5);
+    state
+}
+
+/// `route_lock_bonus` for every tile in hand, the drawn tile included.
+fn route_penalties(state: &CpuGameState, config: &CpuConfig) -> Vec<f64> {
+    let ctx = attack_ctx(state, config);
+    state
+        .my_hand
+        .iter()
+        .chain(state.my_drawn.iter())
+        .map(|t| route_lock_bonus(&ctx, &make_candidate(t.get())))
+        .collect()
+}
+
+#[test]
+fn test_route_rule_of_each_hand() {
+    assert_eq!(
+        preferred_route(&few_pairs_hand(), true),
+        (Form::Normal, RouteRule::FewPairs)
+    );
+    assert_eq!(
+        preferred_route(&composite_pairs_hand(), true),
+        (Form::Normal, RouteRule::Composite)
+    );
+    assert_eq!(
+        preferred_route(&stiff_pairs_hand(), true),
+        (Form::SevenPairs, RouteRule::StiffPairs)
+    );
+    assert_eq!(
+        preferred_route(&many_pairs_hand(), true),
+        (Form::SevenPairs, RouteRule::ManyPairs)
+    );
+    let mut melded = stiff_pairs_hand();
+    melded.my_hand.truncate(10);
+    melded.player_melds[0] = vec![pon_meld(Tile::S9)];
+    assert_eq!(
+        preferred_route(&melded, true),
+        (Form::Normal, RouteRule::Melded)
+    );
+}
+
+#[test]
+fn test_route_rule_group_switches_off_only_its_hands() {
+    // #460: switching off the group of #154, #155 or #156 lifts the route
+    // lock from the hands that rule decides, and from no others.
+    let full = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    let groups = [
+        HeuristicGroup::FewPairsStandard,
+        HeuristicGroup::CompositeStandard,
+        HeuristicGroup::StiffSevenPairs,
+    ];
+    let hands = [few_pairs_hand(), composite_pairs_hand(), stiff_pairs_hand()];
+    for (hand, &own) in hands.iter().zip(&groups) {
+        let locked = route_penalties(hand, &full);
+        assert!(locked.iter().any(|&p| p < 0.0), "{own:?} locks nothing");
+        for &off in &groups {
+            let penalties = route_penalties(hand, &full.clone().without_group(off));
+            if off == own {
+                assert!(penalties.iter().all(|&p| p == 0.0), "{own:?} still locks");
+            } else {
+                assert_eq!(penalties, locked, "switching off {off:?} changed {own:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn test_route_rule_group_is_recorded_only_when_it_costs() {
+    // #410: a rule has a say in a discard only when its route penalizes
+    // it. Breaking the M8M9 shape costs the standard form; M1 costs
+    // nothing.
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    let state = few_pairs_hand();
+    let ctx = attack_ctx(&state, &config);
+    let bit = group_bit(HeuristicGroup::FewPairsStandard);
+    for (tile, recorded) in [(Tile::M8, bit), (Tile::M1, 0)] {
+        take_applied_groups();
+        route_lock_bonus(&ctx, &make_candidate(tile));
+        assert_eq!(take_applied_groups() & bit, recorded, "{tile}");
+    }
+}
+
+#[test]
+fn test_closer_seven_pairs_route_costs_nothing() {
+    // #460: a seven-pairs route chosen because it is strictly closer
+    // (#418) penalizes no discard, so it needs no group of its own.
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    let penalties = route_penalties(&many_pairs_hand(), &config);
+    assert!(penalties.iter().all(|&p| p == 0.0), "{penalties:?}");
+}
+
 #[test]
 fn test_toitoi_prospect_by_blocks() {
     // #157 (normal+): toitoi needs melds + pairs/triplets >= 4 blocks.
