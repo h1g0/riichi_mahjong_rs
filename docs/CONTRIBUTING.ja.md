@@ -187,10 +187,11 @@ cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 -
 ルールごとにもグループがあります。`FewPairsStandard`（#154）、
 `CompositeStandard`（#155）、`StiffSevenPairs`（#156）です。どれか 1 つを外すと、
 そのルールがルートを決めた手だけルートの縛りがなくなります。`RouteLock` を
-外すと、すべての手で縛りがなくなります。
+外すと、すべての手で縛りがなくなります。`FewPairsStandard` は既定で無効です
+（次の段落を参照）。
 
 ```sh
-cargo run -p mahjong-server --release --example heuristic_ablation -- 1000 3 8 --hanchan FewPairsStandard CompositeStandard StiffSevenPairs
+cargo run -p mahjong-server --release --example heuristic_ablation -- 1000 3 8 --hanchan CompositeStandard StiffSevenPairs
 ```
 
 外した CPU より弱くなったグループは、既定で無効にしてコードに残せます。周りの

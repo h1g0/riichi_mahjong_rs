@@ -187,10 +187,10 @@ route `preferred_form` chooses, and each rule that chooses it has a group of
 its own: `FewPairsStandard` (#154), `CompositeStandard` (#155) and
 `StiffSevenPairs` (#156). Switching one of them off lifts the route lock only
 from the hands that rule decides; switching `RouteLock` off lifts it from every
-hand:
+hand. `FewPairsStandard` is off by default (see below):
 
 ```sh
-cargo run -p mahjong-server --release --example heuristic_ablation -- 1000 3 8 --hanchan FewPairsStandard CompositeStandard StiffSevenPairs
+cargo run -p mahjong-server --release --example heuristic_ablation -- 1000 3 8 --hanchan CompositeStandard StiffSevenPairs
 ```
 
 A group that plays weaker than the CPU without it can stay in the code,

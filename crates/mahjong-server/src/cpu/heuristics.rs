@@ -86,11 +86,9 @@ heuristic_groups! {
     /// Discard along the chosen route, seven pairs or standard (#154-#156).
     /// The rules of #154, #155 and #156 that choose the route also have a
     /// group each, which switches off only the hands that rule decides
-    /// (#460).
+    /// (#460). #154's, [`HeuristicGroup::FewPairsStandard`], is off by
+    /// default.
     RouteLock,
-    /// Under [`HeuristicGroup::RouteLock`], keep to the standard form with
-    /// fewer than four pairs (#154).
-    FewPairsStandard,
     /// Under [`HeuristicGroup::RouteLock`], keep to the standard form with
     /// four or more pairs when it is closer, or when most pairs extend
     /// sideways (#155).
@@ -188,6 +186,9 @@ heuristic_groups! {
     /// Among discards that leave the same acceptance, keep the shape that
     /// can draw dora (#454, normal+). Off by default.
     DoraAcceptance,
+    /// Under [`HeuristicGroup::RouteLock`], keep to the standard form with
+    /// fewer than four pairs (#154). Off by default (#460).
+    FewPairsStandard,
 }
 
 impl HeuristicGroup {
@@ -250,6 +251,14 @@ impl HeuristicGroup {
         // worse and 32 ± 86 points more. Wins were worth 9 to 31 points
         // more, and won about as often.
         HeuristicGroup::DoraAcceptance,
+        // #460: in East-South games, 0.035 ± 0.014 worse in average
+        // placement, and 464 ± 160 points a game fewer, than without it
+        // (1,000 pairs on each of two seeds). That is most of RouteLock's
+        // cost, 0.041 ± 0.017 and 616 ± 205 points; #155 and #156 made no
+        // clear difference. Without it, a hand with three pairs or fewer
+        // discards by its overall shanten, seven pairs included, and its
+        // wins were worth 74 points more.
+        HeuristicGroup::FewPairsStandard,
     ];
 }
 

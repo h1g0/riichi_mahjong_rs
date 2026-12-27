@@ -832,7 +832,9 @@ fn test_route_lock_penalizes_off_route_discards() {
         Tile::S9,
     ]);
     state.my_drawn = Some(Tile::new(Tile::M5));
-    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    // #460: the rule of #154 is off by default.
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+        .with_group(HeuristicGroup::FewPairsStandard);
     let ctx = attack_ctx(&state, &config);
 
     // Breaking the M8M9 shape hurts the standard route: big penalty.
@@ -1011,7 +1013,8 @@ fn test_route_rule_of_each_hand() {
 fn test_route_rule_group_switches_off_only_its_hands() {
     // #460: switching off the group of #154, #155 or #156 lifts the route
     // lock from the hands that rule decides, and from no others.
-    let full = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    let full = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+        .with_group(HeuristicGroup::FewPairsStandard);
     let groups = [
         HeuristicGroup::FewPairsStandard,
         HeuristicGroup::CompositeStandard,
@@ -1037,7 +1040,8 @@ fn test_route_rule_group_is_recorded_only_when_it_costs() {
     // #410: a rule has a say in a discard only when its route penalizes
     // it. Breaking the M8M9 shape costs the standard form; M1 costs
     // nothing.
-    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+        .with_group(HeuristicGroup::FewPairsStandard);
     let state = few_pairs_hand();
     let ctx = attack_ctx(&state, &config);
     let bit = group_bit(HeuristicGroup::FewPairsStandard);
@@ -1046,6 +1050,21 @@ fn test_route_rule_group_is_recorded_only_when_it_costs() {
         route_lock_bonus(&ctx, &make_candidate(tile));
         assert_eq!(take_applied_groups() & bit, recorded, "{tile}");
     }
+}
+
+#[test]
+fn test_few_pairs_standard_is_off_by_default() {
+    // #460: the CPU played better without #154's rule, so with three
+    // pairs or fewer the default CPU discards by the overall shanten.
+    let default = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    assert!(HeuristicGroup::OFF_BY_DEFAULT.contains(&HeuristicGroup::FewPairsStandard));
+    assert!(!default.uses(HeuristicGroup::FewPairsStandard));
+    assert!(default.uses(HeuristicGroup::RouteLock));
+    let hand = few_pairs_hand();
+    let penalties = route_penalties(&hand, &default);
+    assert!(penalties.iter().all(|&p| p == 0.0), "{penalties:?}");
+    let on = default.with_group(HeuristicGroup::FewPairsStandard);
+    assert!(route_penalties(&hand, &on).iter().any(|&p| p < 0.0));
 }
 
 #[test]
