@@ -85,9 +85,9 @@ heuristic_groups! {
     ExcessPairs,
     /// Discard along the chosen route, seven pairs or standard (#154-#156).
     /// The rules of #154, #155 and #156 that choose the route also have a
-    /// group each, which switches off only the hands that rule decides
-    /// (#460). #154's, [`HeuristicGroup::FewPairsStandard`], is off by
-    /// default.
+    /// group each, which lifts that rule's choice between the standard
+    /// form and seven pairs, and nothing else (#460). #154's,
+    /// [`HeuristicGroup::FewPairsStandard`], is off by default.
     RouteLock,
     /// Under [`HeuristicGroup::RouteLock`], keep to the standard form with
     /// four or more pairs when it is closer, or when most pairs extend
@@ -256,8 +256,8 @@ impl HeuristicGroup {
         // (1,000 pairs on each of two seeds). That is most of RouteLock's
         // cost, 0.041 ± 0.017 and 616 ± 205 points; #155 and #156 made no
         // clear difference. Without it, a hand with three pairs or fewer
-        // discards by its overall shanten, seven pairs included, and its
-        // wins were worth 74 points more.
+        // discards by the closer of the standard form and seven pairs,
+        // and its wins were worth 74 points more.
         HeuristicGroup::FewPairsStandard,
     ];
 }
@@ -1146,13 +1146,13 @@ enum RouteRule {
 }
 
 impl RouteRule {
-    /// The group that switches off [`route_lock_bonus`] for the hands this
-    /// rule decides (#460). [`HeuristicGroup::Kokushi`] already gates the
-    /// Thirteen Orphans route. A melded hand, and a seven-pairs route that
-    /// is strictly closer (#418), cost no discard anything: a melded hand
-    /// has only the standard form, and one discard cannot put the standard
-    /// form ahead of a closer seven pairs. A group of their own would
-    /// measure nothing.
+    /// The group that lifts this rule's choice of route in
+    /// [`route_lock_bonus`] (#460). [`HeuristicGroup::Kokushi`] already
+    /// gates the Thirteen Orphans route. A melded hand, and a seven-pairs
+    /// route that is strictly closer (#418), cost no discard anything: a
+    /// melded hand has only the standard form, and one discard cannot put
+    /// the standard form ahead of a closer seven pairs. A group of their
+    /// own would measure nothing.
     fn group(self) -> Option<HeuristicGroup> {
         match self {
             RouteRule::Melded | RouteRule::ThirteenOrphans | RouteRule::ManyPairs => None,
@@ -1305,8 +1305,11 @@ fn is_stiff_pair(counts: &[u8; 34], tile_type: TileType) -> bool {
 /// the overall shanten becomes a penalty — effectively ranking discards
 /// by the chosen route's shanten.
 ///
-/// The group of the rule that chose the route ([`RouteRule::group`])
-/// must be on as well, so that each rule can be measured alone (#460).
+/// When the group of the rule that chose the route ([`RouteRule::group`])
+/// is off, only that rule's choice between the standard form and seven
+/// pairs is lifted, so that each rule can be measured alone (#460):
+/// discards are ranked by the closer of the two, and a Thirteen Orphans
+/// hand that is not the route still costs.
 fn route_lock_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
     if !ctx.attacking {
         return 0.0;
@@ -1314,9 +1317,10 @@ fn route_lock_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
 
     // #401: a yaku aim measures its own distance, and a locked route is
     // not chosen again.
+    // `None` ranks by the closer of the standard form and seven pairs.
     let (route, rule_group) = match aimed_form(ctx.state, ctx.config) {
         Some(Form::Normal) => return 0.0,
-        Some(route) => (route, None),
+        Some(route) => (Some(route), None),
         None => {
             let (route, rule) = match preferred_route(ctx.state, true) {
                 (Form::ThirteenOrphans, _) if !ctx.config.applies(HeuristicGroup::Kokushi) => {
@@ -1324,11 +1328,14 @@ fn route_lock_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
                 }
                 chosen => chosen,
             };
-            let group = rule.group();
-            if group.is_some_and(|g| !ctx.config.uses(g)) {
-                return 0.0;
+            match rule.group() {
+                // Returning no penalty here left the base score's overall
+                // shanten, Thirteen Orphans included, to rank discards:
+                // with #154's rule off, a hand broke sequences for a
+                // Thirteen Orphans that #161 had given up (#460).
+                Some(group) if !ctx.config.uses(group) => (None, None),
+                group => (Some(route), group),
             }
-            (route, group)
         }
     };
 
@@ -1342,7 +1349,11 @@ fn route_lock_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
     remaining.remove(pos);
 
     let hand = Hand::new_with_melds(remaining, ctx.state.my_melds_for_analysis(), None);
-    let target = calc_shanten_number_by_form(&hand, route);
+    let target = match route {
+        Some(route) => calc_shanten_number_by_form(&hand, route),
+        None => calc_shanten_number_by_form(&hand, Form::Normal)
+            .min(calc_shanten_number_by_form(&hand, Form::SevenPairs)),
+    };
     let overall = calc_shanten_number(&hand);
 
     let diff = (target.as_i32() - overall.as_i32()).max(0);

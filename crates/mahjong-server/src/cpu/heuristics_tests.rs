@@ -4812,3 +4812,71 @@ fn test_dora_acceptance_counts_only_live_draws_that_advance() {
     // While defending, safety alone decides.
     assert_eq!(bonus(&state, Tile::M6, false), 0.0);
 }
+
+/// 129m 1239p 19s ESWN with a 3m drawn, East's seventh turn, all four
+/// red dragons discarded: Thirteen Orphans is 3-shanten but dead (#161),
+/// the standard form 4-shanten (#460, PR #461 review).
+fn dead_orphans_state() -> CpuGameState {
+    let mut state = drawn_hand(
+        &[
+            Tile::M1,
+            Tile::M2,
+            Tile::M9,
+            Tile::P1,
+            Tile::P2,
+            Tile::P3,
+            Tile::P9,
+            Tile::S1,
+            Tile::S9,
+            Tile::Z1,
+            Tile::Z2,
+            Tile::Z3,
+            Tile::Z4,
+        ],
+        Tile::M3,
+    );
+    state.all_discards[0] = tiles(&[Tile::M5, Tile::M6, Tile::P5, Tile::P6, Tile::S5, Tile::S6]);
+    state.all_discards[1] = tiles(&[Tile::Z7, Tile::Z7]);
+    state.all_discards[2] = tiles(&[Tile::Z7]);
+    state.all_discards[3] = tiles(&[Tile::Z7]);
+    state.dora_indicators = vec![Tile::new(Tile::S3)];
+    state.scores = [25000; 4];
+    state.remaining_tiles = 46;
+    state
+}
+
+#[test]
+fn test_rule_off_still_gives_up_dead_thirteen_orphans() {
+    // #460: with #154's rule off, breaking 123m keeps the dead Thirteen
+    // Orphans at 3-shanten but takes the standard form to 5. Ranking by
+    // the closer of the standard form and seven pairs still penalizes it.
+    let state = dead_orphans_state();
+    assert_eq!(
+        preferred_route(&state, true),
+        (Form::Normal, RouteRule::FewPairs)
+    );
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    assert!(!config.uses(HeuristicGroup::FewPairsStandard));
+    let ctx = attack_ctx(&state, &config);
+    assert_eq!(route_lock_bonus(&ctx, &make_candidate(Tile::M2)), -200.0);
+    assert_eq!(route_lock_bonus(&ctx, &make_candidate(Tile::Z2)), 0.0);
+}
+
+#[test]
+fn test_dead_thirteen_orphans_hand_keeps_its_sequences() {
+    // #460 (PR #461 review): the default CPU broke 123m for the dead
+    // Thirteen Orphans once #154's rule was off.
+    use crate::cpu::evaluator::{evaluate_discards, select_best_discard};
+    let state = dead_orphans_state();
+    for level in [CpuLevel::Normal, CpuLevel::Strong] {
+        let config = CpuConfig::new(level, CpuPersonality::Balanced);
+        let candidates = evaluate_discards(&state, &config);
+        let discard = select_best_discard(&candidates, &config, true, &state)
+            .expect("a discard")
+            .get();
+        assert!(
+            ![Tile::M1, Tile::M2, Tile::M3, Tile::P1, Tile::P2, Tile::P3].contains(&discard),
+            "{level:?} broke a sequence with {discard}"
+        );
+    }
+}

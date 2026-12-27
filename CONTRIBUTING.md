@@ -185,9 +185,11 @@ cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 -
 A group can also cover part of another. `RouteLock` keeps discards to the
 route `preferred_form` chooses, and each rule that chooses it has a group of
 its own: `FewPairsStandard` (#154), `CompositeStandard` (#155) and
-`StiffSevenPairs` (#156). Switching one of them off lifts the route lock only
-from the hands that rule decides; switching `RouteLock` off lifts it from every
-hand. `FewPairsStandard` is off by default (see below):
+`StiffSevenPairs` (#156). Switching one of them off lifts only that rule's
+choice between the standard form and seven pairs: the hands it decides discard
+by the closer of the two, and a Thirteen Orphans hand that is not the route
+still costs. Switching `RouteLock` off lifts the route lock from every hand.
+`FewPairsStandard` is off by default (see below):
 
 ```sh
 cargo run -p mahjong-server --release --example heuristic_ablation -- 1000 3 8 --hanchan CompositeStandard StiffSevenPairs
