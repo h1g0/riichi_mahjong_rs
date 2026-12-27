@@ -832,7 +832,9 @@ fn test_route_lock_penalizes_off_route_discards() {
         Tile::S9,
     ]);
     state.my_drawn = Some(Tile::new(Tile::M5));
-    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    // #460: the rule of #154 is off by default.
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+        .with_group(HeuristicGroup::FewPairsStandard);
     let ctx = attack_ctx(&state, &config);
 
     // Breaking the M8M9 shape hurts the standard route: big penalty.
@@ -884,6 +886,194 @@ fn test_route_lock_follows_seven_pairs_route() {
         "breaking a pair ({break_pair}) should score below discarding a floating tile ({cut_float})"
     );
     assert_eq!(cut_float, 0.0);
+}
+
+// --- The rules that choose the route, one group each (#460) ---
+
+/// A closed hand with a drawn tile.
+fn drawn_hand(hand: &[u32], drawn: u32) -> CpuGameState {
+    let mut state = CpuGameState::new();
+    state.my_hand = tiles(hand);
+    state.my_drawn = Some(Tile::new(drawn));
+    state
+}
+
+/// Three pairs and two shapes: the standard form by #154.
+fn few_pairs_hand() -> CpuGameState {
+    drawn_hand(
+        &[
+            Tile::Z1,
+            Tile::Z1,
+            Tile::Z2,
+            Tile::Z2,
+            Tile::P3,
+            Tile::P3,
+            Tile::M8,
+            Tile::M9,
+            Tile::S4,
+            Tile::S5,
+            Tile::M1,
+            Tile::P9,
+            Tile::S9,
+        ],
+        Tile::M5,
+    )
+}
+
+/// Four pairs that extend sideways: the standard form by #155.
+fn composite_pairs_hand() -> CpuGameState {
+    drawn_hand(
+        &[
+            Tile::M3,
+            Tile::M3,
+            Tile::M5,
+            Tile::M5,
+            Tile::P4,
+            Tile::P4,
+            Tile::P7,
+            Tile::P7,
+            Tile::S5,
+            Tile::S6,
+            Tile::S8,
+            Tile::Z1,
+            Tile::Z6,
+        ],
+        Tile::M9,
+    )
+}
+
+/// Four stiff pairs: seven pairs by #156.
+fn stiff_pairs_hand() -> CpuGameState {
+    drawn_hand(
+        &[
+            Tile::Z1,
+            Tile::Z1,
+            Tile::Z5,
+            Tile::Z5,
+            Tile::M9,
+            Tile::M9,
+            Tile::P1,
+            Tile::P1,
+            Tile::S4,
+            Tile::S5,
+            Tile::S6,
+            Tile::S7,
+            Tile::S8,
+        ],
+        Tile::M2,
+    )
+}
+
+/// Five pairs, seven pairs closer: seven pairs by #418.
+fn many_pairs_hand() -> CpuGameState {
+    let mut state = composite_pairs_hand();
+    state.my_hand[9] = Tile::new(Tile::S5);
+    state
+}
+
+/// `route_lock_bonus` for every tile in hand, the drawn tile included.
+fn route_penalties(state: &CpuGameState, config: &CpuConfig) -> Vec<f64> {
+    let ctx = attack_ctx(state, config);
+    state
+        .my_hand
+        .iter()
+        .chain(state.my_drawn.iter())
+        .map(|t| route_lock_bonus(&ctx, &make_candidate(t.get())))
+        .collect()
+}
+
+#[test]
+fn test_route_rule_of_each_hand() {
+    assert_eq!(
+        preferred_route(&few_pairs_hand(), true),
+        (Form::Normal, RouteRule::FewPairs)
+    );
+    assert_eq!(
+        preferred_route(&composite_pairs_hand(), true),
+        (Form::Normal, RouteRule::Composite)
+    );
+    assert_eq!(
+        preferred_route(&stiff_pairs_hand(), true),
+        (Form::SevenPairs, RouteRule::StiffPairs)
+    );
+    assert_eq!(
+        preferred_route(&many_pairs_hand(), true),
+        (Form::SevenPairs, RouteRule::ManyPairs)
+    );
+    let mut melded = stiff_pairs_hand();
+    melded.my_hand.truncate(10);
+    melded.player_melds[0] = vec![pon_meld(Tile::S9)];
+    assert_eq!(
+        preferred_route(&melded, true),
+        (Form::Normal, RouteRule::Melded)
+    );
+}
+
+#[test]
+fn test_route_rule_group_switches_off_only_its_hands() {
+    // #460: switching off the group of #154, #155 or #156 lifts the route
+    // lock from the hands that rule decides, and from no others.
+    let full = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+        .with_group(HeuristicGroup::FewPairsStandard);
+    let groups = [
+        HeuristicGroup::FewPairsStandard,
+        HeuristicGroup::CompositeStandard,
+        HeuristicGroup::StiffSevenPairs,
+    ];
+    let hands = [few_pairs_hand(), composite_pairs_hand(), stiff_pairs_hand()];
+    for (hand, &own) in hands.iter().zip(&groups) {
+        let locked = route_penalties(hand, &full);
+        assert!(locked.iter().any(|&p| p < 0.0), "{own:?} locks nothing");
+        for &off in &groups {
+            let penalties = route_penalties(hand, &full.clone().without_group(off));
+            if off == own {
+                assert!(penalties.iter().all(|&p| p == 0.0), "{own:?} still locks");
+            } else {
+                assert_eq!(penalties, locked, "switching off {off:?} changed {own:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn test_route_rule_group_is_recorded_only_when_it_costs() {
+    // #410: a rule has a say in a discard only when its route penalizes
+    // it. Breaking the M8M9 shape costs the standard form; M1 costs
+    // nothing.
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+        .with_group(HeuristicGroup::FewPairsStandard);
+    let state = few_pairs_hand();
+    let ctx = attack_ctx(&state, &config);
+    let bit = group_bit(HeuristicGroup::FewPairsStandard);
+    for (tile, recorded) in [(Tile::M8, bit), (Tile::M1, 0)] {
+        take_applied_groups();
+        route_lock_bonus(&ctx, &make_candidate(tile));
+        assert_eq!(take_applied_groups() & bit, recorded, "{tile}");
+    }
+}
+
+#[test]
+fn test_few_pairs_standard_is_off_by_default() {
+    // #460: the CPU played better without #154's rule, so with three
+    // pairs or fewer the default CPU discards by the overall shanten.
+    let default = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    assert!(HeuristicGroup::OFF_BY_DEFAULT.contains(&HeuristicGroup::FewPairsStandard));
+    assert!(!default.uses(HeuristicGroup::FewPairsStandard));
+    assert!(default.uses(HeuristicGroup::RouteLock));
+    let hand = few_pairs_hand();
+    let penalties = route_penalties(&hand, &default);
+    assert!(penalties.iter().all(|&p| p == 0.0), "{penalties:?}");
+    let on = default.with_group(HeuristicGroup::FewPairsStandard);
+    assert!(route_penalties(&hand, &on).iter().any(|&p| p < 0.0));
+}
+
+#[test]
+fn test_closer_seven_pairs_route_costs_nothing() {
+    // #460: a seven-pairs route chosen because it is strictly closer
+    // (#418) penalizes no discard, so it needs no group of its own.
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    let penalties = route_penalties(&many_pairs_hand(), &config);
+    assert!(penalties.iter().all(|&p| p == 0.0), "{penalties:?}");
 }
 
 #[test]
@@ -4621,4 +4811,140 @@ fn test_dora_acceptance_counts_only_live_draws_that_advance() {
     assert_eq!(bonus(&state, Tile::M6, true), per_tile);
     // While defending, safety alone decides.
     assert_eq!(bonus(&state, Tile::M6, false), 0.0);
+}
+
+/// 129m 1239p 19s ESWN with a 3m drawn, East's seventh turn, all four
+/// red dragons discarded: Thirteen Orphans is 3-shanten but dead (#161),
+/// the standard form 4-shanten (#460, PR #461 review).
+fn dead_orphans_state() -> CpuGameState {
+    let mut state = drawn_hand(
+        &[
+            Tile::M1,
+            Tile::M2,
+            Tile::M9,
+            Tile::P1,
+            Tile::P2,
+            Tile::P3,
+            Tile::P9,
+            Tile::S1,
+            Tile::S9,
+            Tile::Z1,
+            Tile::Z2,
+            Tile::Z3,
+            Tile::Z4,
+        ],
+        Tile::M3,
+    );
+    state.all_discards[0] = tiles(&[Tile::M5, Tile::M6, Tile::P5, Tile::P6, Tile::S5, Tile::S6]);
+    state.all_discards[1] = tiles(&[Tile::Z7, Tile::Z7]);
+    state.all_discards[2] = tiles(&[Tile::Z7]);
+    state.all_discards[3] = tiles(&[Tile::Z7]);
+    state.dora_indicators = vec![Tile::new(Tile::S3)];
+    state.scores = [25000; 4];
+    state.remaining_tiles = 46;
+    state
+}
+
+#[test]
+fn test_rule_off_still_gives_up_dead_thirteen_orphans() {
+    // #460: with #154's rule off, breaking 123m keeps the dead Thirteen
+    // Orphans at 3-shanten but takes the standard form to 5. Ranking by
+    // the closer of the standard form and seven pairs still penalizes it.
+    let state = dead_orphans_state();
+    assert_eq!(
+        preferred_route(&state, true),
+        (Form::Normal, RouteRule::FewPairs)
+    );
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    assert!(!config.uses(HeuristicGroup::FewPairsStandard));
+    let ctx = attack_ctx(&state, &config);
+    assert_eq!(route_lock_bonus(&ctx, &make_candidate(Tile::M2)), -200.0);
+    assert_eq!(route_lock_bonus(&ctx, &make_candidate(Tile::Z2)), 0.0);
+}
+
+#[test]
+fn test_dead_thirteen_orphans_hand_keeps_its_sequences() {
+    // #460 (PR #461 review): the default CPU broke 123m for the dead
+    // Thirteen Orphans once #154's rule was off.
+    use crate::cpu::evaluator::{evaluate_discards, select_best_discard};
+    let state = dead_orphans_state();
+    for level in [CpuLevel::Normal, CpuLevel::Strong] {
+        let config = CpuConfig::new(level, CpuPersonality::Balanced);
+        let candidates = evaluate_discards(&state, &config);
+        let discard = select_best_discard(&candidates, &config, true, &state)
+            .expect("a discard")
+            .get();
+        assert!(
+            ![Tile::M1, Tile::M2, Tile::M3, Tile::P1, Tile::P2, Tile::P3].contains(&discard),
+            "{level:?} broke a sequence with {discard}"
+        );
+    }
+}
+
+#[test]
+fn test_thirteen_orphans_give_up_is_recorded_under_route_lock_only() {
+    // #460 (PR #461 review): giving up a dead Thirteen Orphans costs the
+    // same with a rule's group on or off, so it is RouteLock's say, not
+    // the rule's (#410). Breaking 123m in the dead-orphans hand under
+    // #154, and breaking a stiff pair under #156 with 1199m 1199p 19s ESW
+    // and North drawn, show it for both kinds of route.
+    let mut stiff = dead_orphans_state();
+    stiff.my_hand = tiles(&[
+        Tile::M1,
+        Tile::M1,
+        Tile::M9,
+        Tile::M9,
+        Tile::P1,
+        Tile::P1,
+        Tile::P9,
+        Tile::P9,
+        Tile::S1,
+        Tile::S9,
+        Tile::Z1,
+        Tile::Z2,
+        Tile::Z3,
+    ]);
+    stiff.my_drawn = Some(Tile::new(Tile::Z4));
+    let route_lock = [fixed_bonus_heuristic(
+        "follow-hand-route",
+        CpuLevel::Normal,
+        HeuristicGroup::RouteLock,
+        route_lock_bonus,
+    )];
+    let default = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    for (state, rule, group, tile, penalty) in [
+        (
+            dead_orphans_state(),
+            RouteRule::FewPairs,
+            HeuristicGroup::FewPairsStandard,
+            Tile::M2,
+            -200.0,
+        ),
+        (
+            stiff,
+            RouteRule::StiffPairs,
+            HeuristicGroup::StiffSevenPairs,
+            Tile::M1,
+            -100.0,
+        ),
+    ] {
+        assert_eq!(preferred_route(&state, true).1, rule);
+        for config in [
+            default.clone().with_group(group),
+            default.clone().without_group(group),
+        ] {
+            let ctx = attack_ctx(&state, &config);
+            take_applied_groups();
+            assert_eq!(
+                discard_adjustment_with(&route_lock, &ctx, &make_candidate(tile)),
+                penalty,
+                "{group:?}"
+            );
+            assert_eq!(
+                take_applied_groups(),
+                group_bit(HeuristicGroup::RouteLock),
+                "{group:?}"
+            );
+        }
+    }
 }
