@@ -1351,17 +1351,23 @@ fn route_lock_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
     remaining.remove(pos);
 
     let hand = Hand::new_with_melds(remaining, ctx.state.my_melds_for_analysis(), None);
+    let closer_form = || {
+        calc_shanten_number_by_form(&hand, Form::Normal)
+            .min(calc_shanten_number_by_form(&hand, Form::SevenPairs))
+    };
     let target = match route {
         Some(route) => calc_shanten_number_by_form(&hand, route),
-        None => calc_shanten_number_by_form(&hand, Form::Normal)
-            .min(calc_shanten_number_by_form(&hand, Form::SevenPairs)),
+        None => closer_form(),
     };
     let overall = calc_shanten_number(&hand);
 
     let diff = (target.as_i32() - overall.as_i32()).max(0);
-    // The rule had a say only where its route costs something (#410), as
-    // the registry records RouteLock itself.
-    if let Some(group) = rule_group.filter(|_| diff > 0) {
+    // The rule had a say only where its route costs more than the closer
+    // form would (#410). Recording it wherever the penalty was non-zero
+    // also counted giving up a Thirteen Orphans that is not the route,
+    // which stays with the rule switched off; the registry records that
+    // under RouteLock (#460).
+    if let Some(group) = rule_group.filter(|_| target > closer_form()) {
         ctx.config.applies(group);
     }
     -(diff as f64) * 100.0

@@ -4880,3 +4880,71 @@ fn test_dead_thirteen_orphans_hand_keeps_its_sequences() {
         );
     }
 }
+
+#[test]
+fn test_thirteen_orphans_give_up_is_recorded_under_route_lock_only() {
+    // #460 (PR #461 review): giving up a dead Thirteen Orphans costs the
+    // same with a rule's group on or off, so it is RouteLock's say, not
+    // the rule's (#410). Breaking 123m in the dead-orphans hand under
+    // #154, and breaking a stiff pair under #156 with 1199m 1199p 19s ESW
+    // and North drawn, show it for both kinds of route.
+    let mut stiff = dead_orphans_state();
+    stiff.my_hand = tiles(&[
+        Tile::M1,
+        Tile::M1,
+        Tile::M9,
+        Tile::M9,
+        Tile::P1,
+        Tile::P1,
+        Tile::P9,
+        Tile::P9,
+        Tile::S1,
+        Tile::S9,
+        Tile::Z1,
+        Tile::Z2,
+        Tile::Z3,
+    ]);
+    stiff.my_drawn = Some(Tile::new(Tile::Z4));
+    let route_lock = [fixed_bonus_heuristic(
+        "follow-hand-route",
+        CpuLevel::Normal,
+        HeuristicGroup::RouteLock,
+        route_lock_bonus,
+    )];
+    let default = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    for (state, rule, group, tile, penalty) in [
+        (
+            dead_orphans_state(),
+            RouteRule::FewPairs,
+            HeuristicGroup::FewPairsStandard,
+            Tile::M2,
+            -200.0,
+        ),
+        (
+            stiff,
+            RouteRule::StiffPairs,
+            HeuristicGroup::StiffSevenPairs,
+            Tile::M1,
+            -100.0,
+        ),
+    ] {
+        assert_eq!(preferred_route(&state, true).1, rule);
+        for config in [
+            default.clone().with_group(group),
+            default.clone().without_group(group),
+        ] {
+            let ctx = attack_ctx(&state, &config);
+            take_applied_groups();
+            assert_eq!(
+                discard_adjustment_with(&route_lock, &ctx, &make_candidate(tile)),
+                penalty,
+                "{group:?}"
+            );
+            assert_eq!(
+                take_applied_groups(),
+                group_bit(HeuristicGroup::RouteLock),
+                "{group:?}"
+            );
+        }
+    }
+}
