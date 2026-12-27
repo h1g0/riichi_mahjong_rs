@@ -55,6 +55,8 @@
 #[cfg(feature = "server")]
 pub mod bot;
 #[cfg(feature = "server")]
+pub mod decisions;
+#[cfg(feature = "server")]
 pub mod decode;
 #[cfg(feature = "server")]
 pub mod encode;
@@ -114,6 +116,9 @@ mod yaku_tests;
 
 #[cfg(all(test, feature = "server"))]
 mod bot_tests;
+
+#[cfg(all(test, feature = "server"))]
+mod decisions_tests;
 
 #[cfg(all(test, feature = "server"))]
 mod decode_tests;
