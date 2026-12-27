@@ -252,12 +252,14 @@ impl HeuristicGroup {
         // more, and won about as often.
         HeuristicGroup::DoraAcceptance,
         // #460: in East-South games, 0.035 ± 0.014 worse in average
-        // placement, and 464 ± 160 points a game fewer, than without it
+        // placement, and 456 ± 160 points a game fewer, than without it
         // (1,000 pairs on each of two seeds). That is most of RouteLock's
         // cost, 0.041 ± 0.017 and 616 ± 205 points; #155 and #156 made no
         // clear difference. Without it, a hand with three pairs or fewer
         // discards by the closer of the standard form and seven pairs,
-        // and its wins were worth 74 points more.
+        // and its wins were worth 64 points more. In East-only games
+        // there was no clear difference (+0.002 ± 0.012, 97 ± 103 points
+        // fewer with it).
         HeuristicGroup::FewPairsStandard,
     ];
 }
