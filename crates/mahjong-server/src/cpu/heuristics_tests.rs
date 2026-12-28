@@ -6,6 +6,7 @@ use mahjong_core::hand_info::hand_analyzer::calc_shanten_number;
 use mahjong_core::tile::Tile;
 
 use crate::cpu::client::{CpuPersonality, group_bit, take_applied_groups};
+use crate::cpu::evaluator::{evaluate_discards, select_best_discard};
 
 fn make_candidate(tile_type: u32) -> DiscardCandidate {
     let hand = Hand::new(vec![Tile::new(tile_type)], None);
@@ -4947,4 +4948,153 @@ fn test_thirteen_orphans_give_up_is_recorded_under_route_lock_only() {
             );
         }
     }
+}
+
+/// The discard a CPU picks from 13 tiles and a draw while pushing.
+fn pushing_discard(hand: &[TileType; 14], config: &CpuConfig) -> Tile {
+    let mut state = CpuGameState::new();
+    state.my_hand = tiles(&hand[..13]);
+    state.my_drawn = Some(Tile::new(hand[13]));
+    // An empty wall would make this the last discard, where safety decides.
+    state.remaining_tiles = 69;
+    let candidates = evaluate_discards(&state, config);
+    select_best_discard(&candidates, config, true, &state).expect("there are candidates")
+}
+
+#[test]
+fn test_a_standard_route_keeps_its_pairs_and_cuts_a_lone_honour() {
+    // #460: 113m7m 1348p 11s ESSC. The route is the standard form, four
+    // steps away whether 1m or an honour goes, but cutting 1m used to look
+    // far wider, since keeping every pair counted only seven-pairs draws.
+    let hand = [
+        Tile::M1,
+        Tile::M1,
+        Tile::M3,
+        Tile::M7,
+        Tile::P1,
+        Tile::P3,
+        Tile::P4,
+        Tile::P8,
+        Tile::S1,
+        Tile::S1,
+        Tile::Z1,
+        Tile::Z2,
+        Tile::Z2,
+        Tile::Z7,
+    ];
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .with_group(HeuristicGroup::RouteAcceptance)
+        .with_group(HeuristicGroup::FewPairsStandard);
+    let cut = pushing_discard(&hand, &config).get();
+    assert!([Tile::Z1, Tile::Z7].contains(&cut), "cut {cut}");
+
+    let without = config.without_group(HeuristicGroup::RouteAcceptance);
+    assert_eq!(pushing_discard(&hand, &without).get(), Tile::M1);
+}
+
+#[test]
+fn test_route_acceptance_leaves_a_hand_without_a_second_form_alone() {
+    // #460: far from seven pairs, the base count is already the route's.
+    let hand = [
+        Tile::M2,
+        Tile::M3,
+        Tile::M4,
+        Tile::M6,
+        Tile::M7,
+        Tile::P3,
+        Tile::P4,
+        Tile::P5,
+        Tile::S5,
+        Tile::S6,
+        Tile::S8,
+        Tile::S8,
+        Tile::Z1,
+        Tile::P9,
+    ];
+    let mut state = CpuGameState::new();
+    state.my_hand = tiles(&hand[..13]);
+    state.my_drawn = Some(Tile::new(hand[13]));
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .with_group(HeuristicGroup::RouteAcceptance)
+        .with_group(HeuristicGroup::FewPairsStandard);
+    let ctx = attack_ctx(&state, &config);
+    for candidate in evaluate_discards(&state, &config) {
+        assert_eq!(route_acceptance_bonus(&ctx, &candidate), 0.0);
+    }
+}
+
+#[test]
+fn test_route_acceptance_needs_the_route() {
+    // #460: without the lock, or the rule that picks the route, the CPU
+    // follows the nearest form and must count the tiles toward that one.
+    let hand = [
+        Tile::M1,
+        Tile::M1,
+        Tile::M3,
+        Tile::M7,
+        Tile::P1,
+        Tile::P3,
+        Tile::P4,
+        Tile::P8,
+        Tile::S1,
+        Tile::S1,
+        Tile::Z1,
+        Tile::Z2,
+        Tile::Z2,
+        Tile::Z7,
+    ];
+    let mut state = CpuGameState::new();
+    state.my_hand = tiles(&hand[..13]);
+    state.my_drawn = Some(Tile::new(hand[13]));
+    let full = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .with_group(HeuristicGroup::RouteAcceptance)
+        .with_group(HeuristicGroup::FewPairsStandard);
+    let adjusts = |config: &CpuConfig| {
+        let ctx = attack_ctx(&state, config);
+        evaluate_discards(&state, config)
+            .iter()
+            .any(|candidate| route_acceptance_bonus(&ctx, candidate) != 0.0)
+    };
+    assert!(adjusts(&full));
+    for group in [HeuristicGroup::RouteLock, HeuristicGroup::FewPairsStandard] {
+        assert!(!adjusts(&full.clone().without_group(group)), "{group:?}");
+    }
+}
+
+#[test]
+fn test_route_acceptance_ignores_draws_for_a_dead_thirteen_orphans() {
+    // #460: with #154's rule off, the route is the closer of the standard
+    // form and seven pairs. After a 2m discard the base count holds only
+    // draws for the given-up Thirteen Orphans; the standard form has more.
+    let state = dead_orphans_state();
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .with_group(HeuristicGroup::RouteAcceptance);
+    let ctx = attack_ctx(&state, &config);
+    let candidate = evaluate_discards(&state, &config)
+        .into_iter()
+        .find(|c| c.tile.get() == Tile::M2)
+        .expect("2m is a candidate");
+    let closer = |hand: &Hand| shanten_along(hand, None);
+    let remaining = tiles_after_discard(&state, candidate.tile).expect("2m is in the hand");
+    let target = closer(&Hand::new(remaining.clone(), None));
+    assert!(target > candidate.shanten);
+    let along = count_acceptance_by(
+        &remaining,
+        &[],
+        &state.visible_tile_counts(),
+        target,
+        closer,
+    );
+    assert_ne!(along, candidate.acceptance_count);
+    assert_eq!(
+        route_acceptance_bonus(&ctx, &candidate),
+        (f64::from(along) - f64::from(candidate.acceptance_count)) * config.params.speed_weight
+    );
+}
+
+#[test]
+fn test_route_acceptance_is_off_by_default() {
+    // #460
+    let default = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    assert!(!default.uses(HeuristicGroup::RouteAcceptance));
 }

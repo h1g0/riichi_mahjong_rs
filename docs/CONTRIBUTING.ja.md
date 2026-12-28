@@ -189,7 +189,9 @@ cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 -
 そのルールによる一般形か七対子かの選択だけがなくなります。そのルールがルートを
 決めた手は、一般形と七対子の近い方で切り、ルートではない国士無双を追う打牌は
 これまでどおり減点されます。`RouteLock` を外すと、すべての手で縛りがなくなります。
-`FewPairsStandard` は既定で無効です（次の段落を参照）。
+`RouteAcceptance` は、受け入れ枚数を一番近い形ではなくそのルートに沿って数える
+グループで、`RouteLock` を外すと何もしません。
+`FewPairsStandard` と `RouteAcceptance` は既定で無効です（次の段落を参照）。
 
 ```sh
 cargo run -p mahjong-server --release --example heuristic_ablation -- 1000 3 8 --hanchan CompositeStandard StiffSevenPairs

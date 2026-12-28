@@ -189,7 +189,9 @@ its own: `FewPairsStandard` (#154), `CompositeStandard` (#155) and
 choice between the standard form and seven pairs: the hands it decides discard
 by the closer of the two, and a Thirteen Orphans hand that is not the route
 still costs. Switching `RouteLock` off lifts the route lock from every hand.
-`FewPairsStandard` is off by default (see below):
+`RouteAcceptance` counts the tiles a discard can draw along that route rather
+than toward the nearest form, and does nothing with `RouteLock` off.
+`FewPairsStandard` and `RouteAcceptance` are off by default (see below):
 
 ```sh
 cargo run -p mahjong-server --release --example heuristic_ablation -- 1000 3 8 --hanchan CompositeStandard StiffSevenPairs
