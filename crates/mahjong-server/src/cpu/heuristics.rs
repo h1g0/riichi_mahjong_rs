@@ -266,11 +266,10 @@ impl HeuristicGroup {
         // fewer with it).
         HeuristicGroup::FewPairsStandard,
         // #460: in East-South games, 0.011 ± 0.014 worse in average
-        // placement, and 52 ± 172 points a game fewer, than without it
+        // placement, and 70 ± 173 points a game fewer, than without it
         // (1,000 pairs on each of two seeds). Together with
-        // FewPairsStandard it was 0.002 ± 0.015 worse and 58 ± 187 points
-        // fewer than with neither. Both were measured before #461 kept
-        // giving up a dead Thirteen Orphans with FewPairsStandard off.
+        // FewPairsStandard it was 0.003 ± 0.015 worse and 64 ± 186 points
+        // fewer than with neither.
         HeuristicGroup::RouteAcceptance,
     ];
 }
