@@ -189,7 +189,9 @@ cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 -
 そのルールによる一般形か七対子かの選択だけがなくなります。そのルールがルートを
 決めた手は、一般形と七対子の近い方で切り、ルートではない国士無双を追う打牌は
 これまでどおり減点されます。`RouteLock` を外すと、すべての手で縛りがなくなります。
-`FewPairsStandard` は既定で無効です（次の段落を参照）。
+`RouteAcceptance` は、受け入れ枚数を一番近い形ではなくそのルートに沿って数える
+グループで、`RouteLock` を外すと何もしません。
+`FewPairsStandard` と `RouteAcceptance` は既定で無効です（次の段落を参照）。
 
 ```sh
 cargo run -p mahjong-server --release --example heuristic_ablation -- 1000 3 8 --hanchan CompositeStandard StiffSevenPairs
@@ -274,6 +276,35 @@ cargo run -p mahjong-mjai --bin mjai-import -- --rules tenhou game.mjson
 非 0 になるので、牌譜をまとめてルールエンジンの回帰チェックに使えます。mjai は
 ルール設定を持たないため、`--rules` にはその牌譜が実際に打たれたルールを渡して
 ください。ルール指定を誤ったときの食い違いは、バグと見分けがつきません。
+
+より強い mjai AI に、CPU の定石を採点させることもできます。同じ牌山での対戦比較では、
+小さな効果を見るのに数千ペアが必要です。こちらは、定石によって変わる判断だけを
+見ます。`decision_export` は対局を行い、そうした判断を、CPU の実際の打ち方と、
+そのグループがない場合の打ち方を付けて書き出します（既定で無効のグループは
+`on=<グループ>` とすると、有効にした場合の打ち方と比べます）。
+
+```sh
+cargo run -p mahjong-mjai --release --example decision_export -- 20 31 4 --hanchan RouteLock IsolatedFirst > decisions.jsonl
+```
+
+引数は、対局数、シード、スレッド数、グループです。続いて
+`scripts/score_decisions.py` が、[Mortal](https://github.com/Equim-chan/Mortal) の
+モデルで両方の打ち方に評価値を付けます。
+
+```sh
+python scripts/score_decisions.py --libriichi path/to/dir --model model.onnx --version 4 decisions.jsonl
+```
+
+`d_value` が正なら、Mortal は定石のある打ち方を高く評価しています。判断が 1 つも
+変わらなかったグループの行は出ません。各列の意味と必要なものは、スクリプトの冒頭に
+書いてあります。必要なのは、Mortal のソースからビルドした `libriichi`、ONNX に
+変換した Mortal のモデル、numpy、onnxruntime です。**Mortal のコードや重みを
+このリポジトリにコミットしないでください。** ライセンスが本プロジェクトと異なります。
+
+評価値は、その判断の後も Mortal が打つ前提なので、この CPU に合う打ち方とは
+ずれることがあります。Mortal のモデルは半荘戦で学習したものが多いため半荘戦で測り、
+2 つのモデルで符号が一致するかを見て、既定を変える前に `heuristic_ablation` で
+確かめてください。
 
 ## コミット前に
 

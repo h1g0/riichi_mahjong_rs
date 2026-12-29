@@ -1,0 +1,183 @@
+//! Tests for exporting changed decisions.
+
+use std::sync::LazyLock;
+
+use mahjong_server::cpu::client::{CpuConfig, CpuLevel, CpuPersonality};
+use mahjong_server::table::GameSettings;
+use serde_json::Value;
+
+use crate::decisions::{Variant, export_game};
+
+fn cpu() -> CpuConfig {
+    CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+}
+
+/// Groups about discards, calls and riichi, so that every prompt comes up.
+const GROUPS: [&str; 4] = ["RouteLock", "YakuhaiPon", "NoYakuCall", "GoodShapeRiichi"];
+
+fn export() -> String {
+    let variants = GROUPS.map(|name| Variant::parse(&cpu(), name).expect("a known group"));
+    export_game(&cpu(), &variants, &GameSettings::default(), 7, 1).expect("the game should finish")
+}
+
+/// One exported game, shared because playing it takes a debug build seconds.
+static EXPORT: LazyLock<String> = LazyLock::new(export);
+
+fn lines() -> Vec<Value> {
+    EXPORT
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("every line is JSON"))
+        .collect()
+}
+
+/// Decisions with the event each one answers and the seat that decides.
+fn answered(lines: &[Value]) -> Vec<(&Value, &Value, &Value)> {
+    let (mut event, mut seat) = (&Value::Null, &Value::Null);
+    let mut out = Vec::new();
+    for line in lines {
+        match line["type"].as_str() {
+            Some("decision") => out.push((line, event, seat)),
+            Some("start_game") => seat = &line["id"],
+            _ => event = line,
+        }
+    }
+    out
+}
+
+#[test]
+fn every_decision_answers_an_event_the_seat_can_act_on() {
+    let lines = lines();
+    let decisions = answered(&lines);
+    let mut calls = 0;
+    for (decision, event, seat) in &decisions {
+        assert_eq!(decision["game"], 7);
+        assert_ne!(decision["cpu"], decision["alternative"]);
+        let own = &event["actor"] == *seat;
+        let answerable = match event["type"].as_str().expect("an event has a type") {
+            "tsumo" | "chi" | "pon" => own,
+            "dahai" | "kakan" | "ankan" => !own,
+            _ => false,
+        };
+        assert!(answerable, "seat {seat} cannot answer {event}");
+        calls += usize::from(!own);
+        for side in ["cpu", "alternative"] {
+            let actions = decision[side].as_array().expect("a list of actions");
+            assert!(!actions.is_empty(), "untranslated action in {decision}");
+            for action in actions {
+                if action["type"] != "none" {
+                    assert_eq!(&action["actor"], *seat);
+                }
+            }
+        }
+    }
+    assert!(calls > 0, "no call decision was exported");
+    assert!(calls < decisions.len(), "only call decisions were exported");
+}
+
+#[test]
+fn only_hands_with_a_changed_decision_are_written_and_end_with_it() {
+    let lines = lines();
+    let mut hands: Vec<Vec<&Value>> = Vec::new();
+    for line in &lines {
+        if line["type"] == "start_game" {
+            hands.push(Vec::new());
+        }
+        hands.last_mut().expect("starts with start_game").push(line);
+    }
+    assert!(!hands.is_empty());
+    for hand in hands {
+        assert_eq!(hand[1]["type"], "start_kyoku");
+        let last = hand.last().expect("a hand has lines");
+        assert_eq!(last["type"], "decision");
+        let starts = hand.iter().filter(|line| line["type"] == "start_kyoku");
+        assert_eq!(starts.count(), 1);
+    }
+}
+
+#[test]
+fn a_seat_never_learns_what_others_hold() {
+    let lines = lines();
+    let mut seat = &Value::Null;
+    for line in &lines {
+        match line["type"].as_str() {
+            Some("start_game") => seat = &line["id"],
+            Some("start_kyoku") => {
+                let me = seat.as_u64().expect("a seat number") as usize;
+                for (other, hand) in line["tehais"].as_array().unwrap().iter().enumerate() {
+                    let hidden = hand.as_array().unwrap().iter().all(|tile| tile == "?");
+                    assert_eq!(hidden, other != me);
+                }
+            }
+            Some("tsumo") => assert_eq!(line["pai"] == "?", &line["actor"] != seat),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_nine_terminals_prompt_belongs_to_the_draw_before_it() {
+    // #460 (PR #462 review): the server sends the draw again once the CPU
+    // declines to abort the hand. `decision_export 1 9716 1 Kokushi RouteLock`
+    // wrote that as a second draw, with the discard compared twice.
+    let cpu = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let variants =
+        ["Kokushi", "RouteLock"].map(|name| Variant::parse(&cpu, name).expect("a known group"));
+    let seed = 9716u64.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 1;
+    let out = export_game(&cpu, &variants, &GameSettings::default(), 0, seed)
+        .expect("the game should finish");
+    let lines: Vec<Value> = out
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("every line is JSON"))
+        .collect();
+
+    // Seat 0, East 1: a 9m drawn with nine kinds of terminals and honours.
+    assert_eq!(lines[0]["id"], 0);
+    assert_eq!(lines[1]["kyoku"], 1);
+    assert_eq!(lines[2]["type"], "tsumo");
+    assert_eq!(lines[2]["pai"], "9m");
+    let first_turn: Vec<&Value> = lines[3..]
+        .iter()
+        .take_while(|line| line["type"] == "decision")
+        .collect();
+    assert_eq!(first_turn.len(), 1, "one comparison for the draw");
+    assert_eq!(first_turn[0]["variant"], "Kokushi");
+    assert_eq!(first_turn[0]["cpu"][0]["pai"], "8s");
+    assert_eq!(first_turn[0]["alternative"][0]["type"], "ryukyoku");
+    let discard = &lines[3 + first_turn.len()];
+    assert_eq!(discard["type"], "dahai");
+    assert_eq!(discard["pai"], "8s");
+
+    // No seat ever draws twice in a row.
+    let events: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["type"] != "decision")
+        .collect();
+    for pair in events.windows(2) {
+        assert!(
+            pair[0]["type"] != "tsumo" || pair[1]["type"] != "tsumo",
+            "drew twice: {} {}",
+            pair[0],
+            pair[1]
+        );
+    }
+}
+
+#[test]
+fn the_export_is_the_same_for_the_same_seed() {
+    assert_eq!(export(), *EXPORT);
+}
+
+#[test]
+fn a_variant_must_differ_from_the_cpu() {
+    assert!(Variant::parse(&cpu(), "RouteLock").is_ok());
+    assert!(Variant::parse(&cpu(), "on=KeepSafeTile").is_ok());
+    for name in ["on=RouteLock", "KeepSafeTile", "NoSuchGroup"] {
+        assert!(Variant::parse(&cpu(), name).is_err(), "{name} was accepted");
+    }
+}
+
+#[test]
+fn three_player_games_are_refused() {
+    let result = export_game(&cpu(), &[], &GameSettings::sanma_default(), 0, 1);
+    assert!(result.is_err());
+}

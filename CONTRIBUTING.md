@@ -189,7 +189,9 @@ its own: `FewPairsStandard` (#154), `CompositeStandard` (#155) and
 choice between the standard form and seven pairs: the hands it decides discard
 by the closer of the two, and a Thirteen Orphans hand that is not the route
 still costs. Switching `RouteLock` off lifts the route lock from every hand.
-`FewPairsStandard` is off by default (see below):
+`RouteAcceptance` counts the tiles a discard can draw along that route rather
+than toward the nearest form, and does nothing with `RouteLock` off.
+`FewPairsStandard` and `RouteAcceptance` are off by default (see below):
 
 ```sh
 cargo run -p mahjong-server --release --example heuristic_ablation -- 1000 3 8 --hanchan CompositeStandard StiffSevenPairs
@@ -280,6 +282,35 @@ payments, or who was ready at an exhaustive draw, so a batch of logs works as a
 regression check on the rules engine. Because mjai carries no rule set, pass the
 `--rules` the log was actually played under; a disagreement caused by the wrong
 rule set looks exactly like a bug.
+
+A stronger mjai AI can also judge the CPU's heuristics. Duplicate games need
+thousands of pairs to show a small effect; this looks only at the decisions a
+heuristic changes. `decision_export` plays games and writes out those
+decisions, with the play the CPU made and the play it would have made without
+the group (`on=<group>`: with it, for a group that is off by default):
+
+```sh
+cargo run -p mahjong-mjai --release --example decision_export -- 20 31 4 --hanchan RouteLock IsolatedFirst > decisions.jsonl
+```
+
+The arguments are the number of games, the seed, the number of threads, and the
+groups. `scripts/score_decisions.py` then has a
+[Mortal](https://github.com/Equim-chan/Mortal) model put a value on both plays:
+
+```sh
+python scripts/score_decisions.py --libriichi path/to/dir --model model.onnx --version 4 decisions.jsonl
+```
+
+A positive `d_value` means that Mortal prefers the play with the heuristic. A
+group that changed no decision has no line. The script's header explains every
+column and what it needs: `libriichi` built from Mortal's source, a Mortal model
+exported to ONNX, numpy, and onnxruntime. **Never commit Mortal's code or
+weights here**; their licenses differ from this project's.
+
+The values assume that Mortal plays on after the decision, so they can be wrong
+about what suits this CPU. Use hanchan, since Mortal models are usually trained
+on them; compare the sign between two models; and confirm the finding with
+`heuristic_ablation` before changing a default.
 
 ## Before you commit
 

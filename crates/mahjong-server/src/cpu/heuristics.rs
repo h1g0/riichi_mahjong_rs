@@ -8,7 +8,7 @@
 
 use mahjong_core::hand::Hand;
 use mahjong_core::hand_info::hand_analyzer::{
-    HandAnalyzer, calc_shanten_number, calc_shanten_number_by_form,
+    HandAnalyzer, ShantenNumber, calc_shanten_number, calc_shanten_number_by_form,
 };
 use mahjong_core::hand_info::meld::{Meld, MeldFrom, MeldType};
 use mahjong_core::hand_info::status::Status;
@@ -23,8 +23,8 @@ use super::aim::{aimed_form, call_keeps_aim, yaku_aim_penalty};
 use super::client::{ChaseRiichiStyle, CpuConfig, CpuLevel, YakuCallStyle, is_yakuhai};
 use super::defense::{self, ORPHAN_TYPES};
 use super::evaluator::{
-    DiscardCandidate, count_acceptance, count_dora, estimate_hand_value, get_yakuhai_types,
-    pei_dora_count,
+    DiscardCandidate, count_acceptance, count_acceptance_by, count_dora, estimate_hand_value,
+    get_yakuhai_types, pei_dora_count,
 };
 use super::state::CpuGameState;
 use super::yaku_route::yaku_aware_shanten;
@@ -189,6 +189,10 @@ heuristic_groups! {
     /// Under [`HeuristicGroup::RouteLock`], keep to the standard form with
     /// fewer than four pairs (#154). Off by default (#460).
     FewPairsStandard,
+    /// Count the tiles a discard can draw along the route that
+    /// [`HeuristicGroup::RouteLock`] follows, not toward whichever form is
+    /// nearest after that discard (#460). Off by default.
+    RouteAcceptance,
 }
 
 impl HeuristicGroup {
@@ -261,6 +265,12 @@ impl HeuristicGroup {
         // there was no clear difference (+0.002 ± 0.012, 97 ± 103 points
         // fewer with it).
         HeuristicGroup::FewPairsStandard,
+        // #460: in East-South games, 0.011 ± 0.014 worse in average
+        // placement, and 70 ± 173 points a game fewer, than without it
+        // (1,000 pairs on each of two seeds). Together with
+        // FewPairsStandard it was 0.003 ± 0.015 worse and 64 ± 186 points
+        // fewer than with neither.
+        HeuristicGroup::RouteAcceptance,
     ];
 }
 
@@ -360,6 +370,13 @@ pub const DISCARD_HEURISTICS: &[DiscardHeuristic] = &[
         min_level: CpuLevel::Normal,
         group: HeuristicGroup::RouteLock,
         apply: route_lock_bonus,
+    },
+    // #460: count acceptance along that route too (normal+).
+    DiscardHeuristic {
+        name: "route-acceptance",
+        min_level: CpuLevel::Normal,
+        group: HeuristicGroup::RouteAcceptance,
+        apply: route_acceptance_bonus,
     },
     // #186: never discard dangerously on the final discard (normal+).
     DiscardHeuristic {
@@ -1300,29 +1317,24 @@ fn is_stiff_pair(counts: &[u8; 34], tile_type: TileType) -> bool {
     !(near(-2) || near(-1) || near(1) || near(2))
 }
 
-/// #154/#155/#156: penalize discards that stray from the chosen route.
-///
-/// The overall shanten (min across forms) drifts towards seven pairs as
-/// pairs accumulate, so the difference between the route's shanten and
-/// the overall shanten becomes a penalty — effectively ranking discards
-/// by the chosen route's shanten.
+/// The route [`HeuristicGroup::RouteLock`] follows and the group of the
+/// rule that chose it, if it has one. `None` while defending and under a
+/// yaku aim, which leave the discard alone.
 ///
 /// When the group of the rule that chose the route ([`RouteRule::group`])
 /// is off, only that rule's choice between the standard form and seven
-/// pairs is lifted, so that each rule can be measured alone (#460):
-/// discards are ranked by the closer of the two, and a Thirteen Orphans
-/// hand that is not the route still costs.
-fn route_lock_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
+/// pairs is lifted, so that each rule can be measured alone (#460): the
+/// route is then `None`, the closer of the two (see [`shanten_along`]).
+fn locked_route(ctx: &DiscardContext) -> Option<(Option<Form>, Option<HeuristicGroup>)> {
     if !ctx.attacking {
-        return 0.0;
+        return None;
     }
 
     // #401: a yaku aim measures its own distance, and a locked route is
     // not chosen again.
-    // `None` ranks by the closer of the standard form and seven pairs.
-    let (route, rule_group) = match aimed_form(ctx.state, ctx.config) {
-        Some(Form::Normal) => return 0.0,
-        Some(route) => (Some(route), None),
+    match aimed_form(ctx.state, ctx.config) {
+        Some(Form::Normal) => None,
+        Some(route) => Some((Some(route), None)),
         None => {
             let (route, rule) = match preferred_route(ctx.state, true) {
                 (Form::ThirteenOrphans, _) if !ctx.config.applies(HeuristicGroup::Kokushi) => {
@@ -1330,35 +1342,55 @@ fn route_lock_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
                 }
                 chosen => chosen,
             };
-            match rule.group() {
-                // Returning no penalty here left the base score's overall
-                // shanten, Thirteen Orphans included, to rank discards:
+            Some(match rule.group() {
+                // Leaving the discard alone here let the base score's
+                // overall shanten, Thirteen Orphans included, rank discards:
                 // with #154's rule off, a hand broke sequences for a
                 // Thirteen Orphans that #161 had given up (#460).
                 Some(group) if !ctx.config.uses(group) => (None, None),
                 group => (Some(route), group),
-            }
+            })
         }
-    };
-
-    let mut remaining = ctx.state.my_hand.clone();
-    if let Some(drawn) = ctx.state.my_drawn {
-        remaining.push(drawn);
     }
-    let Some(pos) = remaining.iter().position(|t| *t == c.tile) else {
+}
+
+/// The shanten along `route`, or with `None` along the closer of the
+/// standard form and seven pairs.
+fn shanten_along(hand: &Hand, route: Option<Form>) -> ShantenNumber {
+    match route {
+        Some(route) => calc_shanten_number_by_form(hand, route),
+        None => calc_shanten_number_by_form(hand, Form::Normal)
+            .min(calc_shanten_number_by_form(hand, Form::SevenPairs)),
+    }
+}
+
+/// The concealed tiles left after discarding `tile`, or `None` if it is not
+/// in the hand.
+fn tiles_after_discard(state: &CpuGameState, tile: Tile) -> Option<Vec<Tile>> {
+    let mut remaining = state.my_hand.clone();
+    remaining.extend(state.my_drawn);
+    let pos = remaining.iter().position(|t| *t == tile)?;
+    remaining.remove(pos);
+    Some(remaining)
+}
+
+/// #154/#155/#156: penalize discards that stray from the chosen route.
+///
+/// The overall shanten (min across forms) drifts towards seven pairs as
+/// pairs accumulate, so the difference between the route's shanten and
+/// the overall shanten becomes a penalty — effectively ranking discards
+/// by the chosen route's shanten. A Thirteen Orphans hand that is not the
+/// route costs too, whichever rule is off (#460).
+fn route_lock_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
+    let Some((route, rule_group)) = locked_route(ctx) else {
         return 0.0;
     };
-    remaining.remove(pos);
+    let Some(remaining) = tiles_after_discard(ctx.state, c.tile) else {
+        return 0.0;
+    };
 
     let hand = Hand::new_with_melds(remaining, ctx.state.my_melds_for_analysis(), None);
-    let closer_form = || {
-        calc_shanten_number_by_form(&hand, Form::Normal)
-            .min(calc_shanten_number_by_form(&hand, Form::SevenPairs))
-    };
-    let target = match route {
-        Some(route) => calc_shanten_number_by_form(&hand, route),
-        None => closer_form(),
-    };
+    let target = shanten_along(&hand, route);
     let overall = calc_shanten_number(&hand);
 
     let diff = (target.as_i32() - overall.as_i32()).max(0);
@@ -1367,10 +1399,54 @@ fn route_lock_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
     // also counted giving up a Thirteen Orphans that is not the route,
     // which stays with the rule switched off; the registry records that
     // under RouteLock (#460).
-    if let Some(group) = rule_group.filter(|_| target > closer_form()) {
+    if let Some(group) = rule_group.filter(|_| target > shanten_along(&hand, None)) {
         ctx.config.applies(group);
     }
     -(diff as f64) * 100.0
+}
+
+/// #460: score the acceptance along the chosen route.
+///
+/// [`route_lock_bonus`] ranks discards by the route's shanten, but the base
+/// score counts the tiles that bring the nearest form closer. With three
+/// pairs, a discard that kept them counted only the few tiles that make a
+/// fourth pair, and one that broke a pair counted every tile that helps
+/// either form. The CPU broke the pair and kept a lone honour, although the
+/// standard form it was locked to gained nothing from that.
+fn route_acceptance_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
+    // An open hand has only one form, so its acceptance is already right.
+    if !ctx.config.uses(HeuristicGroup::RouteLock)
+        || !ctx.config.level.uses_acceptance_count()
+        || !ctx.state.my_melds().is_empty()
+    {
+        return 0.0;
+    }
+    let Some((route, _)) = locked_route(ctx) else {
+        return 0.0;
+    };
+    let Some(remaining) = tiles_after_discard(ctx.state, c.tile) else {
+        return 0.0;
+    };
+
+    let hand = Hand::new(remaining.clone(), None);
+    let target = shanten_along(&hand, route);
+    let others_farther = [Form::Normal, Form::SevenPairs, Form::ThirteenOrphans]
+        .into_iter()
+        .filter(|&form| match route {
+            Some(route) => form != route,
+            None => form == Form::ThirteenOrphans,
+        })
+        .all(|form| calc_shanten_number_by_form(&hand, form) > target);
+    // One tile cannot bring a farther form past the route, so the count in
+    // the base score is the route's own.
+    if others_farther {
+        return 0.0;
+    }
+    let visible = ctx.state.visible_tile_counts();
+    let along_route = count_acceptance_by(&remaining, &[], &visible, target, |hand| {
+        shanten_along(hand, route)
+    });
+    (f64::from(along_route) - f64::from(c.acceptance_count)) * ctx.config.params.speed_weight
 }
 
 // ============================================================================
