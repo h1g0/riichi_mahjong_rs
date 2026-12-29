@@ -19,6 +19,11 @@ name = "mjai_export"
 path = "examples/mjai_export.rs"
 required-features = ["server"]
 
+[[example]]
+name = "decision_export"
+path = "examples/decision_export.rs"
+required-features = ["server"]
+
 [features]
 default = ["server"]
 # Translation to and from the game server's own protocol. Turning this off

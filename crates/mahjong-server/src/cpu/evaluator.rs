@@ -99,6 +99,24 @@ pub(crate) fn count_acceptance(
     visible_counts: &[u8; 34],
     current_shanten: ShantenNumber,
 ) -> u32 {
+    count_acceptance_by(
+        hand_tiles,
+        melds,
+        visible_counts,
+        current_shanten,
+        calc_shanten_number,
+    )
+}
+
+/// [`count_acceptance`] with the shanten measured by `shanten_of`, such as
+/// that of a single winning form. `current_shanten` must come from it too.
+pub(crate) fn count_acceptance_by(
+    hand_tiles: &[Tile],
+    melds: &[Meld],
+    visible_counts: &[u8; 34],
+    current_shanten: ShantenNumber,
+    shanten_of: impl Fn(&Hand) -> ShantenNumber,
+) -> u32 {
     let mut total = 0u32;
     for tile_type in 0..34u32 {
         let remaining = 4u8.saturating_sub(visible_counts[tile_type as usize]);
@@ -111,7 +129,7 @@ pub(crate) fn count_acceptance(
             melds.to_vec(),
             Some(Tile::new(tile_type)),
         );
-        let new_shanten = calc_shanten_number(&test_hand);
+        let new_shanten = shanten_of(&test_hand);
 
         if new_shanten < current_shanten {
             total += remaining as u32;

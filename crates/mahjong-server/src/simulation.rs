@@ -14,6 +14,9 @@
 //!   `CpuConfig::without_group()` CPU measures a single heuristic group.
 //! - [`count_decision_changes`] replays every decision with each heuristic
 //!   group switched off, to see how often a group actually decides anything.
+//! - [`compare_decisions`] hands every event and every decision to a callback,
+//!   next to what other CPU configs would have done, so that something outside
+//!   this crate can judge the difference.
 //!
 //! Example:
 //! ```sh
@@ -24,6 +27,7 @@ use std::fmt;
 
 use mahjong_core::hand_info::hand_analyzer::calc_shanten_number;
 
+use crate::cpu::aim::Aim;
 use crate::cpu::client::{
     CpuClient, CpuConfig, CpuLevel, CpuPersonality, group_bit, take_applied_groups,
 };
@@ -248,18 +252,92 @@ pub fn count_decision_changes(
     Ok(probe.changes)
 }
 
+/// One event a CPU handled during [`compare_decisions`].
+#[derive(Debug, Clone, Copy)]
+pub struct ComparedEvent<'a> {
+    /// Seat of the CPU that received the event, fixed for the game
+    pub seat: usize,
+    /// The event as that seat saw it
+    pub event: &'a ServerEvent,
+    /// What the CPU answered, which is what the game follows
+    pub action: Option<&'a ClientAction>,
+    /// What each variant would have answered, in the order requested
+    pub alternatives: &'a [Option<ClientAction>],
+}
+
+/// Plays the simulation and shows `visit` every event each CPU handles,
+/// with the CPU's answer and the answer each of `variants` would have given
+/// in its place.
+///
+/// As in [`count_decision_changes`], the game follows the real CPUs only. A
+/// variant starts every decision from the real CPU's knowledge, so a
+/// difference is always about that one decision. Only its aim (#401) is its
+/// own, carried through the hand: it is a choice the variant made earlier,
+/// not something it saw.
+pub fn compare_decisions(
+    config: &SimulationConfig,
+    variants: &[CpuConfig],
+    visit: &mut impl FnMut(ComparedEvent<'_>),
+) -> Result<SimulationStats, String> {
+    let mut observer = DecisionComparison {
+        variants,
+        aims: vec![[None; 4]; variants.len()],
+        alternatives: Vec::with_capacity(variants.len()),
+        visit,
+    };
+    run_games(config, &mut observer)
+}
+
+/// Observer behind [`compare_decisions`].
+struct DecisionComparison<'a, F> {
+    variants: &'a [CpuConfig],
+    /// What each variant aims for at each seat. The real CPU's state cannot
+    /// supply it: with YakuAim off it has none, and the variant would choose
+    /// a starting aim again on every draw (#460). A new hand's first event
+    /// clears it, as in any CPU.
+    aims: Vec<[Option<Aim>; 4]>,
+    /// What each variant answered the current event with
+    alternatives: Vec<Option<ClientAction>>,
+    visit: &'a mut F,
+}
+
+impl<F: FnMut(ComparedEvent<'_>)> EventObserver for DecisionComparison<'_, F> {
+    fn before(&mut self, cpu: &CpuClient, event: &ServerEvent) {
+        self.alternatives.clear();
+        for (variant, aims) in self.variants.iter().zip(&mut self.aims) {
+            let aim = &mut aims[cpu.state.my_seat];
+            let mut copy = CpuClient {
+                config: variant.clone(),
+                state: cpu.state.clone(),
+            };
+            copy.state.aim = *aim;
+            self.alternatives.push(copy.handle_event(event));
+            *aim = copy.state.aim;
+        }
+    }
+
+    fn after(&mut self, seat: usize, event: &ServerEvent, action: Option<&ClientAction>) {
+        (self.visit)(ComparedEvent {
+            seat,
+            event,
+            action,
+            alternatives: &self.alternatives,
+        });
+    }
+}
+
 /// Watches each event a CPU handles during a simulated game.
 trait EventObserver {
     /// Called before `cpu` handles `event`.
     fn before(&mut self, cpu: &CpuClient, event: &ServerEvent);
-    /// Called with the action `cpu` answered that event with.
-    fn after(&mut self, action: Option<&ClientAction>);
+    /// Called with the action the CPU at `seat` answered `event` with.
+    fn after(&mut self, seat: usize, event: &ServerEvent, action: Option<&ClientAction>);
 }
 
 /// Plain simulations watch nothing.
 impl EventObserver for () {
     fn before(&mut self, _: &CpuClient, _: &ServerEvent) {}
-    fn after(&mut self, _: Option<&ClientAction>) {}
+    fn after(&mut self, _: usize, _: &ServerEvent, _: Option<&ClientAction>) {}
 }
 
 /// Observer behind [`count_decision_changes`].
@@ -284,7 +362,7 @@ impl EventObserver for DecisionProbe<'_> {
         take_applied_groups();
     }
 
-    fn after(&mut self, action: Option<&ClientAction>) {
+    fn after(&mut self, _: usize, _: &ServerEvent, action: Option<&ClientAction>) {
         let applied_groups = take_applied_groups();
         let Some(action) = action else {
             return;
@@ -446,7 +524,7 @@ fn process_events<O: EventObserver>(
         for (player_idx, event) in &events {
             observer.before(&cpus[*player_idx], event);
             let action = cpus[*player_idx].handle_event(event);
-            observer.after(action.as_ref());
+            observer.after(*player_idx, event, action.as_ref());
             if let Some(action) = action {
                 if let Some((_, queued)) = actions
                     .iter_mut()
@@ -632,6 +710,84 @@ mod tests {
         assert_eq!(changes.changed, vec![0; HeuristicGroup::ALL.len()]);
         // Nor does it have a say (#410).
         assert_eq!(changes.applied, vec![0; HeuristicGroup::ALL.len()]);
+    }
+
+    #[test]
+    fn test_compared_decisions_agree_with_the_counts_and_leave_the_game_alone() {
+        let config = fast_config(1, 11);
+        let group = HeuristicGroup::ALL
+            .iter()
+            .copied()
+            .zip(
+                count_decision_changes(&config, HeuristicGroup::ALL)
+                    .expect("probe should complete")
+                    .changed,
+            )
+            .max_by_key(|&(_, changed)| changed)
+            .expect("there are groups");
+        // Seats differ in personality, so each needs its own variant.
+        let variants: Vec<CpuConfig> = config
+            .cpu_configs
+            .iter()
+            .map(|cpu| cpu.clone().without_group(group.0))
+            .collect();
+
+        let mut changed = 0;
+        let stats = compare_decisions(&config, &variants, &mut |compared| {
+            // Game 0 does not rotate, so config and seat numbers agree.
+            if compared.action.is_some()
+                && compared.alternatives[compared.seat].as_ref() != compared.action
+            {
+                changed += 1;
+            }
+        })
+        .expect("comparison should complete");
+
+        assert!(changed > 0);
+        assert_eq!(changed, group.1);
+        assert_eq!(
+            stats,
+            run_simulation(&config).expect("simulation should complete"),
+            "asking the variants changed the game"
+        );
+    }
+
+    #[test]
+    fn test_compared_variants_keep_their_own_aim_through_the_hand() {
+        // #460 (PR #462 review): every copy took the real CPU's aim, which
+        // is none by default, so a variant with YakuAim chose a starting aim
+        // again on every draw and had none when offered a call. It must
+        // answer as a client that sees the same events from the start.
+        let base = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+        let variants = [
+            base.clone().with_group(HeuristicGroup::YakuAim),
+            base.clone().with_group(HeuristicGroup::FormAim),
+        ];
+        let config = SimulationConfig {
+            games: 1,
+            base_seed: 1,
+            cpu_configs: std::array::from_fn(|_| base.clone()),
+            game_settings: GameSettings::default(),
+        };
+        let mut persistent: Vec<[CpuClient; 4]> = variants
+            .iter()
+            .map(|variant| {
+                std::array::from_fn(|seat| {
+                    CpuClient::new_with_rules(variant.clone(), &config.game_settings.rules, seat)
+                })
+            })
+            .collect();
+
+        let mut changed = 0;
+        compare_decisions(&config, &variants, &mut |compared| {
+            for (clients, answer) in persistent.iter_mut().zip(compared.alternatives) {
+                let expected = clients[compared.seat].handle_event(compared.event);
+                assert_eq!(*answer, expected, "seat {}", compared.seat);
+                changed += usize::from(answer.as_ref() != compared.action);
+            }
+        })
+        .expect("comparison should complete");
+        assert!(changed > 0, "an aim never mattered");
     }
 
     #[test]
