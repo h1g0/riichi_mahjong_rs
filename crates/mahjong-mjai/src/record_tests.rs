@@ -1,11 +1,14 @@
 //! Tests for replay-mode recording.
 
+use mahjong_core::tile::{Tile, Wind};
 use mahjong_server::cpu::client::{CpuConfig, CpuLevel, CpuPersonality};
 use mahjong_server::driver::GameDriver;
+use mahjong_server::protocol::ServerEvent;
 use mahjong_server::table::GameSettings;
 
-use crate::event::MjaiEvent;
+use crate::event::{Actor, MjaiEvent};
 use crate::record::{MjaiRecorder, to_json_lines};
+use crate::tile::MjaiTile;
 
 /// Runs a full game with every seat both playing and buffering, and records it.
 fn record_a_game(seed: u64) -> Vec<MjaiEvent> {
@@ -189,4 +192,107 @@ fn an_empty_recording_produces_an_empty_log() {
     let recorder = MjaiRecorder::new(vec!["a".to_owned()]);
     assert!(recorder.is_empty());
     assert!(recorder.finish().is_empty());
+}
+
+/// A logged draw: who drew, and which tile.
+type Draw = (Actor, MjaiTile);
+
+/// The start of an East-1 hand as `seat` sees it.
+fn hand_start(seat: usize) -> ServerEvent {
+    ServerEvent::GameStarted {
+        seat_wind: Wind::from_index(seat),
+        hand: vec![Tile::new(Tile::M1); 13],
+        scores: [25000; 4],
+        round_wind: Wind::East,
+        dora_indicators: vec![Tile::new(Tile::P1)],
+        round_number: 0,
+        total_rounds: 4,
+        honba: 0,
+        riichi_sticks: 0,
+        three_player: false,
+        nuki_dora: false,
+    }
+}
+
+/// Records two turns per seat, in which `prompted` declines nine terminals on
+/// its first draw, and returns the logged draws next to the tiles drawn.
+fn draws_with_declined_nine_terminals(backbone: usize, prompted: usize) -> (Vec<Draw>, Vec<Draw>) {
+    let mut recorder = MjaiRecorder::new((0..4).map(|seat| format!("p{seat}")).collect());
+    let mut expected = Vec::new();
+    for seat in 0..4 {
+        recorder.record(seat, [hand_start(seat)]);
+    }
+    for turn in 0..8 {
+        let actor = turn % 4;
+        let player = Wind::from_index(actor);
+        // A different tile each turn, so that a shifted draw shows.
+        let tile = Tile::new(Tile::S1 + turn as u32);
+        let remaining_tiles = 69 - turn;
+        let draw = ServerEvent::TileDrawn {
+            tile,
+            remaining_tiles,
+            can_tsumo: false,
+            can_riichi: false,
+            is_furiten: false,
+        };
+        expected.push((actor, MjaiTile::Known(tile)));
+        for seat in 0..4 {
+            if seat == actor {
+                recorder.record(seat, [draw.clone()]);
+            } else {
+                recorder.record(
+                    seat,
+                    [ServerEvent::OtherPlayerDrew {
+                        player,
+                        remaining_tiles,
+                    }],
+                );
+            }
+        }
+        if turn == prompted {
+            // Recorded separately, because the answer to the prompt can come
+            // after a drain.
+            recorder.record(actor, [ServerEvent::NineTerminalsAvailable]);
+            recorder.record(actor, [draw]);
+        }
+        for seat in 0..4 {
+            recorder.record(
+                seat,
+                [ServerEvent::TileDiscarded {
+                    player,
+                    tile,
+                    is_tsumogiri: true,
+                    hand_index: None,
+                }],
+            );
+        }
+    }
+    // The seat with the most hands is the backbone of the log.
+    recorder.record(backbone, [hand_start(backbone)]);
+
+    let logged = recorder
+        .finish()
+        .into_iter()
+        .filter_map(|event| match event {
+            MjaiEvent::Tsumo { actor, pai } => Some((actor, pai)),
+            _ => None,
+        })
+        .collect();
+    (logged, expected)
+}
+
+#[test]
+fn a_declined_nine_terminals_prompt_logs_one_draw_for_the_backbone_seat() {
+    // PR #462: the server sends the draw again to prompt the discard, and the
+    // log showed it as a second draw.
+    let (logged, expected) = draws_with_declined_nine_terminals(3, 3);
+    assert_eq!(logged, expected);
+}
+
+#[test]
+fn a_declined_nine_terminals_prompt_keeps_later_draws_of_another_seat() {
+    // PR #462: the repeated draw was also queued for the reveal, so the
+    // seat's next draw showed the first tile again.
+    let (logged, expected) = draws_with_declined_nine_terminals(3, 0);
+    assert_eq!(logged, expected);
 }

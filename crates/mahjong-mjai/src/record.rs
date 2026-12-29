@@ -56,12 +56,24 @@ impl MjaiRecorder {
     ///
     /// Call this for every seat on every drain, in seat order, so each seat's
     /// stream keeps the order the server produced.
+    ///
+    /// The draw the server sends again after a declined nine-terminals prompt
+    /// is left out: it only prompts the discard, and no second tile is drawn.
     pub fn record<I>(&mut self, seat: usize, events: I)
     where
         I: IntoIterator<Item = ServerEvent>,
     {
         if let Some(stream) = self.streams.get_mut(seat) {
-            stream.extend(events);
+            for event in events {
+                // Not dropped in `MjaiEncoder`, which `MjaiHost` also uses
+                // live: there the repeat prompts the player to discard. See
+                // PR #462.
+                let is_resent_draw = matches!(event, ServerEvent::TileDrawn { .. })
+                    && matches!(stream.last(), Some(ServerEvent::NineTerminalsAvailable));
+                if !is_resent_draw {
+                    stream.push(event);
+                }
+            }
         }
     }
 
