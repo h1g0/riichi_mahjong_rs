@@ -3,7 +3,7 @@
 use mahjong_core::tile::{Tile, Wind};
 use mahjong_server::cpu::client::{CpuConfig, CpuLevel, CpuPersonality};
 use mahjong_server::driver::GameDriver;
-use mahjong_server::protocol::ServerEvent;
+use mahjong_server::protocol::{ClientAction, ServerEvent};
 use mahjong_server::table::GameSettings;
 
 use crate::event::{Actor, MjaiEvent};
@@ -295,4 +295,45 @@ fn a_declined_nine_terminals_prompt_keeps_later_draws_of_another_seat() {
     // seat's next draw showed the first tile again.
     let (logged, expected) = draws_with_declined_nine_terminals(3, 0);
     assert_eq!(logged, expected);
+}
+
+/// Plays one hand of default actions and records it. With `reject`, every
+/// awaited seat first sends an action the server refuses.
+fn record_a_hand_of_default_actions(seed: u64, reject: bool) -> Vec<MjaiEvent> {
+    let mut driver = GameDriver::new(GameSettings::default());
+    driver.start_game_with_seed(seed);
+    let mut recorder = MjaiRecorder::new((0..4).map(|seat| format!("p{seat}")).collect());
+    let mut prompted = false;
+    for _ in 0..1_000 {
+        driver.run_until_blocked();
+        for seat in driver.pending_action_seats() {
+            if reject {
+                // Extracting a North is never legal with four players.
+                assert!(!driver.handle_action(seat, ClientAction::Pei));
+            }
+            driver.force_default_action(seat);
+        }
+        for seat in 0..4 {
+            let events = driver.drain_events(seat);
+            prompted |= events
+                .iter()
+                .any(|event| matches!(event, ServerEvent::NineTerminalsAvailable));
+            recorder.record(seat, events);
+        }
+        if driver.is_round_over() {
+            assert!(prompted, "seed {seed} should offer nine terminals");
+            return recorder.finish();
+        }
+    }
+    panic!("the hand should end");
+}
+
+#[test]
+fn rejected_actions_leave_the_log_unchanged() {
+    // PR #463: a rejected action makes the server send the hand and the draw
+    // again, on any turn and also while a nine-terminals prompt is open.
+    assert_eq!(
+        record_a_hand_of_default_actions(5, true),
+        record_a_hand_of_default_actions(5, false)
+    );
 }

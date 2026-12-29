@@ -57,8 +57,9 @@ impl MjaiRecorder {
     /// Call this for every seat on every drain, in seat order, so each seat's
     /// stream keeps the order the server produced.
     ///
-    /// The draw the server sends again after a declined nine-terminals prompt
-    /// is left out: it only prompts the discard, and no second tile is drawn.
+    /// A draw the server sends again only to reopen the seat's turn, after a
+    /// declined nine-terminals prompt or a rejected action, is left out: no
+    /// second tile is drawn.
     pub fn record<I>(&mut self, seat: usize, events: I)
     where
         I: IntoIterator<Item = ServerEvent>,
@@ -68,8 +69,8 @@ impl MjaiRecorder {
                 // Not dropped in `MjaiEncoder`, which `MjaiHost` also uses
                 // live: there the repeat prompts the player to discard. See
                 // PR #462.
-                let is_resent_draw = matches!(event, ServerEvent::TileDrawn { .. })
-                    && matches!(stream.last(), Some(ServerEvent::NineTerminalsAvailable));
+                let is_resent_draw =
+                    matches!(event, ServerEvent::TileDrawn { .. }) && holds_drawn_tile(stream);
                 if !is_resent_draw {
                     stream.push(event);
                 }
@@ -136,6 +137,25 @@ impl MjaiRecorder {
         }
         reveal
     }
+}
+
+/// Whether the seat still holds the tile it drew last, so that another
+/// `TileDrawn` can only repeat that draw.
+///
+/// A real second draw always follows a discard, a quad, or a new hand. A
+/// rejected action puts `HandUpdated` before the repeat, also between a
+/// nine-terminals prompt and its answer (PR #463).
+fn holds_drawn_tile(stream: &[ServerEvent]) -> bool {
+    stream
+        .iter()
+        .rev()
+        .find(|event| {
+            !matches!(
+                event,
+                ServerEvent::HandUpdated { .. } | ServerEvent::NineTerminalsAvailable
+            )
+        })
+        .is_some_and(|event| matches!(event, ServerEvent::TileDrawn { .. }))
 }
 
 /// Splits one seat's stream into per-hand slices at each hand start.
