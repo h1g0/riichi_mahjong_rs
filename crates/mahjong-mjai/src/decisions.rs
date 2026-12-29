@@ -124,6 +124,8 @@ pub fn export_game(
     })?;
     result.map_err(|error| error.to_string())?;
     for seat in &mut seats {
+        seat.settle_draw(variants, game)
+            .map_err(|error| error.to_string())?;
         seat.flush(&mut out);
     }
     Ok(out)
@@ -139,6 +141,52 @@ struct SeatStream {
     lines: String,
     /// Length of `lines` up to the last changed decision; 0 without one.
     keep: usize,
+    /// The answers to the last draw, until the next event shows that no
+    /// nine-terminals prompt adds to them.
+    draw: Option<DrawAnswers>,
+}
+
+/// What the CPU and each variant do with one draw.
+///
+/// The server asks about a nine-terminals abort in an event of its own, and
+/// sends the draw again when the CPU declines. mjai has one draw with one
+/// answer, the abort or the discard (#460).
+struct DrawAnswers {
+    action: Option<ClientAction>,
+    alternatives: Vec<Option<ClientAction>>,
+    /// Whether the nine-terminals prompt followed the draw.
+    prompted: bool,
+}
+
+impl DrawAnswers {
+    fn new(compared: &ComparedEvent<'_>) -> Self {
+        Self {
+            action: compared.action.cloned(),
+            alternatives: compared.alternatives.to_vec(),
+            prompted: false,
+        }
+    }
+
+    /// Takes over the answers for which `replaces(old, new)` holds.
+    fn update(
+        &mut self,
+        compared: &ComparedEvent<'_>,
+        replaces: impl Fn(&Option<ClientAction>, &Option<ClientAction>) -> bool,
+    ) {
+        let new =
+            std::iter::once(compared.action.cloned()).chain(compared.alternatives.iter().cloned());
+        let old = std::iter::once(&mut self.action).chain(&mut self.alternatives);
+        for (old, new) in old.zip(new) {
+            if replaces(old, &new) {
+                *old = new;
+            }
+        }
+    }
+}
+
+/// Whether `answer` aborts the hand for nine terminals.
+fn aborts(answer: &Option<ClientAction>) -> bool {
+    matches!(answer, Some(ClientAction::NineTerminals { declare: true }))
 }
 
 impl SeatStream {
@@ -149,6 +197,7 @@ impl SeatStream {
             decoder: MjaiDecoder::with_settings(actor, settings.rules.clone()),
             lines: String::new(),
             keep: 0,
+            draw: None,
         }
     }
 
@@ -159,6 +208,23 @@ impl SeatStream {
         game: usize,
         out: &mut String,
     ) -> Result<(), serde_json::Error> {
+        if let Some(draw) = &mut self.draw {
+            match compared.event {
+                ServerEvent::NineTerminalsAvailable => {
+                    // Declining leaves the answer to the draw as it was.
+                    draw.update(compared, |_, new| aborts(new));
+                    draw.prompted = true;
+                    return Ok(());
+                }
+                ServerEvent::TileDrawn { .. } if draw.prompted => {
+                    // The same draw again, for the discard that is played.
+                    draw.update(compared, |old, _| !aborts(old));
+                    draw.prompted = false;
+                    return Ok(());
+                }
+                _ => self.settle_draw(variants, game)?,
+            }
+        }
         if matches!(compared.event, ServerEvent::GameStarted { .. }) {
             self.flush(out);
             let start = MjaiEvent::StartGame {
@@ -174,7 +240,7 @@ impl SeatStream {
         // is still answering the discard before it.
         let answers_previous = matches!(compared.event, ServerEvent::CallAvailable { .. });
         if answers_previous {
-            self.push_decisions(compared, variants, game)?;
+            self.push_decisions(compared.action, compared.alternatives, variants, game)?;
         }
         for event in &events {
             self.decoder.decode(event);
@@ -184,22 +250,38 @@ impl SeatStream {
                 push_line(&mut self.lines, event)?;
             }
         }
-        if !answers_previous {
-            self.push_decisions(compared, variants, game)?;
+        if matches!(compared.event, ServerEvent::TileDrawn { .. }) {
+            self.draw = Some(DrawAnswers::new(compared));
+        } else if !answers_previous {
+            self.push_decisions(compared.action, compared.alternatives, variants, game)?;
         }
         Ok(())
     }
 
+    /// Writes the comparison for the last draw, now that it is complete.
+    ///
+    /// The decoder must not have seen a later event, or it would render the
+    /// discards against the wrong hand.
+    fn settle_draw(&mut self, variants: &[Variant], game: usize) -> Result<(), serde_json::Error> {
+        match self.draw.take() {
+            Some(draw) => {
+                self.push_decisions(draw.action.as_ref(), &draw.alternatives, variants, game)
+            }
+            None => Ok(()),
+        }
+    }
+
     fn push_decisions(
         &mut self,
-        compared: &ComparedEvent<'_>,
+        action: Option<&ClientAction>,
+        alternatives: &[Option<ClientAction>],
         variants: &[Variant],
         game: usize,
     ) -> Result<(), serde_json::Error> {
-        let Some(action) = compared.action else {
+        let Some(action) = action else {
             return Ok(());
         };
-        for (variant, alternative) in variants.iter().zip(compared.alternatives) {
+        for (variant, alternative) in variants.iter().zip(alternatives) {
             let Some(alternative) = alternative.as_ref().filter(|other| *other != action) else {
                 continue;
             };

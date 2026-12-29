@@ -27,6 +27,7 @@ use std::fmt;
 
 use mahjong_core::hand_info::hand_analyzer::calc_shanten_number;
 
+use crate::cpu::aim::Aim;
 use crate::cpu::client::{
     CpuClient, CpuConfig, CpuLevel, CpuPersonality, group_bit, take_applied_groups,
 };
@@ -270,7 +271,9 @@ pub struct ComparedEvent<'a> {
 ///
 /// As in [`count_decision_changes`], the game follows the real CPUs only. A
 /// variant starts every decision from the real CPU's knowledge, so a
-/// difference is always about that one decision.
+/// difference is always about that one decision. Only its aim (#401) is its
+/// own, carried through the hand: it is a choice the variant made earlier,
+/// not something it saw.
 pub fn compare_decisions(
     config: &SimulationConfig,
     variants: &[CpuConfig],
@@ -278,6 +281,7 @@ pub fn compare_decisions(
 ) -> Result<SimulationStats, String> {
     let mut observer = DecisionComparison {
         variants,
+        aims: vec![[None; 4]; variants.len()],
         alternatives: Vec::with_capacity(variants.len()),
         visit,
     };
@@ -287,6 +291,11 @@ pub fn compare_decisions(
 /// Observer behind [`compare_decisions`].
 struct DecisionComparison<'a, F> {
     variants: &'a [CpuConfig],
+    /// What each variant aims for at each seat. The real CPU's state cannot
+    /// supply it: with YakuAim off it has none, and the variant would choose
+    /// a starting aim again on every draw (#460). A new hand's first event
+    /// clears it, as in any CPU.
+    aims: Vec<[Option<Aim>; 4]>,
     /// What each variant answered the current event with
     alternatives: Vec<Option<ClientAction>>,
     visit: &'a mut F,
@@ -295,12 +304,15 @@ struct DecisionComparison<'a, F> {
 impl<F: FnMut(ComparedEvent<'_>)> EventObserver for DecisionComparison<'_, F> {
     fn before(&mut self, cpu: &CpuClient, event: &ServerEvent) {
         self.alternatives.clear();
-        for variant in self.variants {
+        for (variant, aims) in self.variants.iter().zip(&mut self.aims) {
+            let aim = &mut aims[cpu.state.my_seat];
             let mut copy = CpuClient {
                 config: variant.clone(),
                 state: cpu.state.clone(),
             };
+            copy.state.aim = *aim;
             self.alternatives.push(copy.handle_event(event));
+            *aim = copy.state.aim;
         }
     }
 
@@ -738,6 +750,44 @@ mod tests {
             run_simulation(&config).expect("simulation should complete"),
             "asking the variants changed the game"
         );
+    }
+
+    #[test]
+    fn test_compared_variants_keep_their_own_aim_through_the_hand() {
+        // #460 (PR #462 review): every copy took the real CPU's aim, which
+        // is none by default, so a variant with YakuAim chose a starting aim
+        // again on every draw and had none when offered a call. It must
+        // answer as a client that sees the same events from the start.
+        let base = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+        let variants = [
+            base.clone().with_group(HeuristicGroup::YakuAim),
+            base.clone().with_group(HeuristicGroup::FormAim),
+        ];
+        let config = SimulationConfig {
+            games: 1,
+            base_seed: 1,
+            cpu_configs: std::array::from_fn(|_| base.clone()),
+            game_settings: GameSettings::default(),
+        };
+        let mut persistent: Vec<[CpuClient; 4]> = variants
+            .iter()
+            .map(|variant| {
+                std::array::from_fn(|seat| {
+                    CpuClient::new_with_rules(variant.clone(), &config.game_settings.rules, seat)
+                })
+            })
+            .collect();
+
+        let mut changed = 0;
+        compare_decisions(&config, &variants, &mut |compared| {
+            for (clients, answer) in persistent.iter_mut().zip(compared.alternatives) {
+                let expected = clients[compared.seat].handle_event(compared.event);
+                assert_eq!(*answer, expected, "seat {}", compared.seat);
+                changed += usize::from(answer.as_ref() != compared.action);
+            }
+        })
+        .expect("comparison should complete");
+        assert!(changed > 0, "an aim never mattered");
     }
 
     #[test]

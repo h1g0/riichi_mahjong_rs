@@ -115,6 +115,54 @@ fn a_seat_never_learns_what_others_hold() {
 }
 
 #[test]
+fn a_nine_terminals_prompt_belongs_to_the_draw_before_it() {
+    // #460 (PR #462 review): the server sends the draw again once the CPU
+    // declines to abort the hand. `decision_export 1 9716 1 Kokushi RouteLock`
+    // wrote that as a second draw, with the discard compared twice.
+    let cpu = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let variants =
+        ["Kokushi", "RouteLock"].map(|name| Variant::parse(&cpu, name).expect("a known group"));
+    let seed = 9716u64.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 1;
+    let out = export_game(&cpu, &variants, &GameSettings::default(), 0, seed)
+        .expect("the game should finish");
+    let lines: Vec<Value> = out
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("every line is JSON"))
+        .collect();
+
+    // Seat 0, East 1: a 9m drawn with nine kinds of terminals and honours.
+    assert_eq!(lines[0]["id"], 0);
+    assert_eq!(lines[1]["kyoku"], 1);
+    assert_eq!(lines[2]["type"], "tsumo");
+    assert_eq!(lines[2]["pai"], "9m");
+    let first_turn: Vec<&Value> = lines[3..]
+        .iter()
+        .take_while(|line| line["type"] == "decision")
+        .collect();
+    assert_eq!(first_turn.len(), 1, "one comparison for the draw");
+    assert_eq!(first_turn[0]["variant"], "Kokushi");
+    assert_eq!(first_turn[0]["cpu"][0]["pai"], "8s");
+    assert_eq!(first_turn[0]["alternative"][0]["type"], "ryukyoku");
+    let discard = &lines[3 + first_turn.len()];
+    assert_eq!(discard["type"], "dahai");
+    assert_eq!(discard["pai"], "8s");
+
+    // No seat ever draws twice in a row.
+    let events: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["type"] != "decision")
+        .collect();
+    for pair in events.windows(2) {
+        assert!(
+            pair[0]["type"] != "tsumo" || pair[1]["type"] != "tsumo",
+            "drew twice: {} {}",
+            pair[0],
+            pair[1]
+        );
+    }
+}
+
+#[test]
 fn the_export_is_the_same_for_the_same_seed() {
     assert_eq!(export(), *EXPORT);
 }
