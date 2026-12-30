@@ -191,10 +191,11 @@ cargo run -p mahjong-server --release --example heuristic_ablation -- 2000 3 8 -
 これまでどおり減点されます。`RouteLock` を外すと、すべての手で縛りがなくなります。
 `RouteAcceptance` は、受け入れ枚数を一番近い形ではなくそのルートに沿って数える
 グループで、`RouteLock` を外すと何もしません。
-`FewPairsStandard` と `RouteAcceptance` は既定で無効です（次の段落を参照）。
+`FewPairsStandard`、`CompositeStandard`、`RouteAcceptance` は既定で無効なので
+（次の段落を参照）、測るときは `on=` で有効にします。
 
 ```sh
-cargo run -p mahjong-server --release --example heuristic_ablation -- 1000 3 8 --hanchan CompositeStandard StiffSevenPairs
+cargo run -p mahjong-server --release --example heuristic_ablation -- 1000 3 8 --hanchan --base on=CompositeStandard CompositeStandard StiffSevenPairs
 ```
 
 外した CPU より弱くなったグループは、既定で無効にしてコードに残せます。周りの

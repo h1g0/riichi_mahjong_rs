@@ -191,10 +191,11 @@ by the closer of the two, and a Thirteen Orphans hand that is not the route
 still costs. Switching `RouteLock` off lifts the route lock from every hand.
 `RouteAcceptance` counts the tiles a discard can draw along that route rather
 than toward the nearest form, and does nothing with `RouteLock` off.
-`FewPairsStandard` and `RouteAcceptance` are off by default (see below):
+`FewPairsStandard`, `CompositeStandard` and `RouteAcceptance` are off by
+default (see below), so switch them on with `on=` to measure them:
 
 ```sh
-cargo run -p mahjong-server --release --example heuristic_ablation -- 1000 3 8 --hanchan CompositeStandard StiffSevenPairs
+cargo run -p mahjong-server --release --example heuristic_ablation -- 1000 3 8 --hanchan --base on=CompositeStandard CompositeStandard StiffSevenPairs
 ```
 
 A group that plays weaker than the CPU without it can stay in the code,
