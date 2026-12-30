@@ -5099,7 +5099,7 @@ fn test_route_acceptance_is_off_by_default() {
     assert!(!default.uses(HeuristicGroup::RouteAcceptance));
 }
 
-/// 468m 2344578p8p 247s, 2-shanten: 4m leaves 15 tiles to draw, 7s 19.
+/// 468m 23445788p 247s, 2-shanten: 4m leaves 15 tiles to draw, 7s 19.
 fn closed_shape_or_wide_hand() -> CpuGameState {
     riichi_state(
         &[
