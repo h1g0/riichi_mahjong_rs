@@ -155,6 +155,9 @@ heuristic_groups! {
     /// Final-round gaps, being far behind, the dealer seat and the stakes on
     /// the table (#187, #189-#191).
     ScoreSituation,
+    /// Two steps from tenpai or closer, weigh the tiles a discard can draw
+    /// over the shape and pair preferences.
+    NearTenpaiAcceptance,
     // The groups below are off by default; see `OFF_BY_DEFAULT`.
     /// Keep one safe tile until tenpai, for the first discard after a
     /// riichi (#400). Off by default.
@@ -377,6 +380,13 @@ pub const DISCARD_HEURISTICS: &[DiscardHeuristic] = &[
         min_level: CpuLevel::Normal,
         group: HeuristicGroup::RouteAcceptance,
         apply: route_acceptance_bonus,
+    },
+    // Near tenpai, acceptance outweighs the shape preferences (normal+).
+    DiscardHeuristic {
+        name: "near-tenpai-acceptance",
+        min_level: CpuLevel::Normal,
+        group: HeuristicGroup::NearTenpaiAcceptance,
+        apply: near_tenpai_acceptance_bonus,
     },
     // #186: never discard dangerously on the final discard (normal+).
     DiscardHeuristic {
@@ -610,6 +620,40 @@ fn dora_acceptance_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
         })
         .sum();
     f64::from(live) * DORA_ACCEPTANCE_WEIGHT * ctx.config.params.speed_weight
+}
+
+/// Farthest shanten after the discard at which the bonus below applies.
+const NEAR_TENPAI_SHANTEN: i32 = 2;
+
+/// Added to the personality's `speed_weight` for each acceptance tile.
+///
+/// In East-South games (1,000 duplicate pairs on each of two seeds) 0.5
+/// placed 0.065 ± 0.017 better and scored 653 ± 214 points a game more than
+/// no bonus; 1.0 gained 0.034 ± 0.017 and 333 ± 214.
+const NEAR_TENPAI_ACCEPTANCE_WEIGHT: f64 = 0.5;
+
+/// Near tenpai, acceptance counts for more than `speed_weight` alone gives
+/// it: at Balanced's 0.5, the +3 for a closed or edge shape is worth six
+/// tiles, and the CPU broke such shapes for a clearly narrower hand.
+///
+/// Only up to two steps from tenpai. Farther out a hand accepts so many
+/// tiles that the same weight would outbid a whole shanten step and move
+/// the hand backward. No adjustment while defending, where safety must win.
+fn near_tenpai_acceptance_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
+    if !ctx.attacking {
+        return 0.0;
+    }
+    // Where RouteAcceptance corrects the base count, weigh the same count.
+    let (shanten, tiles) = ctx
+        .config
+        .uses(HeuristicGroup::RouteAcceptance)
+        .then(|| acceptance_along_route(ctx, c))
+        .flatten()
+        .unwrap_or((c.shanten, c.acceptance_count));
+    if shanten.as_i32() > NEAR_TENPAI_SHANTEN {
+        return 0.0;
+    }
+    f64::from(tiles) * NEAR_TENPAI_ACCEPTANCE_WEIGHT
 }
 
 /// #173/#174/#176: when defending, safety dominates (full fold).
@@ -1414,19 +1458,26 @@ fn route_lock_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
 /// either form. The CPU broke the pair and kept a lone honour, although the
 /// standard form it was locked to gained nothing from that.
 fn route_acceptance_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
+    acceptance_along_route(ctx, c).map_or(0.0, |(_, along_route)| {
+        (f64::from(along_route) - f64::from(c.acceptance_count)) * ctx.config.params.speed_weight
+    })
+}
+
+/// The shanten and acceptance along the chosen route after the discard, or
+/// `None` where the candidate's own already are the route's (#460).
+fn acceptance_along_route(
+    ctx: &DiscardContext,
+    c: &DiscardCandidate,
+) -> Option<(ShantenNumber, u32)> {
     // An open hand has only one form, so its acceptance is already right.
     if !ctx.config.uses(HeuristicGroup::RouteLock)
         || !ctx.config.level.uses_acceptance_count()
         || !ctx.state.my_melds().is_empty()
     {
-        return 0.0;
+        return None;
     }
-    let Some((route, _)) = locked_route(ctx) else {
-        return 0.0;
-    };
-    let Some(remaining) = tiles_after_discard(ctx.state, c.tile) else {
-        return 0.0;
-    };
+    let (route, _) = locked_route(ctx)?;
+    let remaining = tiles_after_discard(ctx.state, c.tile)?;
 
     let hand = Hand::new(remaining.clone(), None);
     let target = shanten_along(&hand, route);
@@ -1440,13 +1491,13 @@ fn route_acceptance_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
     // One tile cannot bring a farther form past the route, so the count in
     // the base score is the route's own.
     if others_farther {
-        return 0.0;
+        return None;
     }
     let visible = ctx.state.visible_tile_counts();
     let along_route = count_acceptance_by(&remaining, &[], &visible, target, |hand| {
         shanten_along(hand, route)
     });
-    (f64::from(along_route) - f64::from(c.acceptance_count)) * ctx.config.params.speed_weight
+    Some((target, along_route))
 }
 
 // ============================================================================

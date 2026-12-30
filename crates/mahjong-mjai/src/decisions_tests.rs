@@ -15,9 +15,15 @@ fn cpu() -> CpuConfig {
 /// Groups about discards, calls and riichi, so that every prompt comes up.
 const GROUPS: [&str; 4] = ["RouteLock", "YakuhaiPon", "NoYakuCall", "GoodShapeRiichi"];
 
+/// A game with plenty of what the tests below look for: eleven changed
+/// decisions, seven of them calls. Pick another when a change to the CPU's
+/// play makes one go missing.
+const SEED: u64 = 18;
+
 fn export() -> String {
     let variants = GROUPS.map(|name| Variant::parse(&cpu(), name).expect("a known group"));
-    export_game(&cpu(), &variants, &GameSettings::default(), 7, 1).expect("the game should finish")
+    export_game(&cpu(), &variants, &GameSettings::default(), 7, SEED)
+        .expect("the game should finish")
 }
 
 /// One exported game, shared because playing it takes a debug build seconds.
@@ -25,7 +31,7 @@ static EXPORT: LazyLock<String> = LazyLock::new(export);
 
 /// The same game with every decision, shared for the same reason.
 static EXPORT_ALL: LazyLock<String> = LazyLock::new(|| {
-    export_game(&cpu(), &[], &GameSettings::default(), 7, 1).expect("the game should finish")
+    export_game(&cpu(), &[], &GameSettings::default(), 7, SEED).expect("the game should finish")
 });
 
 fn lines() -> Vec<Value> {

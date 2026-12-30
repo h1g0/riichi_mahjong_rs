@@ -5098,3 +5098,156 @@ fn test_route_acceptance_is_off_by_default() {
     let default = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
     assert!(!default.uses(HeuristicGroup::RouteAcceptance));
 }
+
+/// 468m 23445788p 247s, 2-shanten: 4m leaves 15 tiles to draw, 7s 19.
+fn closed_shape_or_wide_hand() -> CpuGameState {
+    riichi_state(
+        &[
+            Tile::M4,
+            Tile::M6,
+            Tile::M8,
+            Tile::P2,
+            Tile::P3,
+            Tile::P4,
+            Tile::P4,
+            Tile::P5,
+            Tile::P7,
+            Tile::P8,
+            Tile::P8,
+            Tile::S2,
+            Tile::S4,
+        ],
+        Tile::S7,
+    )
+}
+
+#[test]
+fn test_near_tenpai_the_wider_discard_beats_a_shape_preference() {
+    let mut state = closed_shape_or_wide_hand();
+    state.dora_indicators = vec![Tile::new(Tile::P2)];
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let discard = |config: &CpuConfig| {
+        let candidates = crate::cpu::evaluator::evaluate_discards(&state, config);
+        crate::cpu::evaluator::select_best_discard(&candidates, config, true, &state)
+            .map(|t| t.get())
+    };
+    assert_eq!(discard(&config), Some(Tile::S7));
+    let without = config.without_group(HeuristicGroup::NearTenpaiAcceptance);
+    assert_eq!(discard(&without), Some(Tile::M4));
+}
+
+#[test]
+fn test_near_tenpai_acceptance_stops_at_two_steps_and_while_folding() {
+    let state = closed_shape_or_wide_hand();
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let candidates = crate::cpu::evaluator::evaluate_discards(&state, &config);
+    let bonus = |candidate: &DiscardCandidate, attacking: bool| {
+        let ctx = DiscardContext {
+            state: &state,
+            config: &config,
+            attacking,
+        };
+        near_tenpai_acceptance_bonus(&ctx, candidate)
+    };
+    let (near, far): (Vec<_>, Vec<_>) = candidates.iter().partition(|c| c.shanten.as_i32() <= 2);
+    assert!(!near.is_empty() && !far.is_empty());
+    for candidate in near {
+        let tiles = f64::from(candidate.acceptance_count);
+        assert_eq!(
+            bonus(candidate, true),
+            tiles * NEAR_TENPAI_ACCEPTANCE_WEIGHT
+        );
+        // While defending, safety alone decides.
+        assert_eq!(bonus(candidate, false), 0.0);
+    }
+    // Farther out the many tiles accepted could outbid a shanten step.
+    for candidate in far {
+        assert!(candidate.acceptance_count > 0);
+        assert_eq!(bonus(candidate, true), 0.0);
+    }
+}
+
+#[test]
+fn test_near_tenpai_acceptance_counts_along_the_route() {
+    // PR #465 review: 1199m 1199p 23467s East keeps to seven pairs. With
+    // RouteAcceptance on, East (dora) and 3s leave the same draws along that
+    // route, so the bonus must not add the standard form's draws back.
+    let mut state = riichi_state(
+        &[
+            Tile::M1,
+            Tile::M1,
+            Tile::M9,
+            Tile::M9,
+            Tile::P1,
+            Tile::P1,
+            Tile::P9,
+            Tile::P9,
+            Tile::S2,
+            Tile::S3,
+            Tile::S4,
+            Tile::S6,
+            Tile::S7,
+        ],
+        Tile::Z1,
+    );
+    state.dora_indicators = vec![Tile::new(Tile::Z4)];
+    state.remaining_tiles = 69;
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .with_group(HeuristicGroup::RouteAcceptance);
+    let ctx = attack_ctx(&state, &config);
+    let candidates = evaluate_discards(&state, &config);
+    let find = |tile: u32| {
+        candidates
+            .iter()
+            .find(|c| c.tile.get() == tile)
+            .expect("a candidate")
+    };
+    let (east, three) = (find(Tile::Z1), find(Tile::S3));
+    assert_ne!(east.acceptance_count, three.acceptance_count);
+    let expected = 15.0 * NEAR_TENPAI_ACCEPTANCE_WEIGHT;
+    assert_eq!(near_tenpai_acceptance_bonus(&ctx, east), expected);
+    assert_eq!(near_tenpai_acceptance_bonus(&ctx, three), expected);
+    let discard = crate::cpu::evaluator::select_best_discard(&candidates, &config, true, &state);
+    assert_eq!(discard.map(|t| t.get()), Some(Tile::S3));
+}
+
+#[test]
+fn test_near_tenpai_acceptance_cuts_off_by_the_routes_shanten() {
+    // PR #465 review: where the route is farther than the nearest form, its
+    // own shanten decides whether the hand is near tenpai.
+    // Eleven kinds of terminals and honours, but every red dragon is gone:
+    // Thirteen Orphans is 2-shanten and given up (#161).
+    let mut state = riichi_state(
+        &[
+            Tile::M1,
+            Tile::M9,
+            Tile::P1,
+            Tile::P9,
+            Tile::S1,
+            Tile::S9,
+            Tile::Z1,
+            Tile::Z2,
+            Tile::Z3,
+            Tile::Z4,
+            Tile::Z5,
+            Tile::M5,
+            Tile::P5,
+        ],
+        Tile::S5,
+    );
+    state.all_discards[1] = tiles(&[Tile::Z7; 4]);
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .with_group(HeuristicGroup::RouteAcceptance);
+    let ctx = attack_ctx(&state, &config);
+    let mut farther = 0;
+    for candidate in evaluate_discards(&state, &config) {
+        let remaining = tiles_after_discard(&state, candidate.tile).expect("a tile in the hand");
+        let route = shanten_along(&Hand::new(remaining, None), None);
+        if candidate.shanten.as_i32() <= NEAR_TENPAI_SHANTEN && route.as_i32() > NEAR_TENPAI_SHANTEN
+        {
+            farther += 1;
+            assert_eq!(near_tenpai_acceptance_bonus(&ctx, &candidate), 0.0);
+        }
+    }
+    assert!(farther > 0);
+}
