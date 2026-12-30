@@ -56,16 +56,12 @@ def tile_order(tile):
 class Table:
     """What the deciding seat knows, followed from its mjai events."""
 
-    def __init__(self, new_state=None):
-        # `new_state(seat)` returns an object with `update(json)` and
-        # `shanten`, such as libriichi's PlayerState.
-        self.new_state = new_state
-        self.state = self.seat = None
+    def __init__(self):
+        self.seat = None
         self.clear()
 
     def clear(self):
-        self.hand, self.riichi, self.turn = [], set(), 0
-        self.melds = []
+        self.hand, self.riichi, self.melds = [], set(), []
 
     def update(self, line):
         event = json.loads(line)
@@ -74,10 +70,6 @@ class Table:
             return
         if kind == "start_game":
             self.seat = event["id"]
-            if self.new_state is not None:
-                self.state = self.new_state(self.seat)
-        if self.state is not None:
-            self.state.update(line)
         if kind == "start_kyoku":
             self.clear()
             self.hand = list(event["tehais"][self.seat])
@@ -87,7 +79,6 @@ class Table:
             return
         elif kind == "tsumo":
             self.hand.append(event["pai"])
-            self.turn += 1
         elif kind == "dahai":
             self.hand.remove(event["pai"])
         elif kind == "kakan":
@@ -97,12 +88,11 @@ class Table:
                 self.hand.remove(tile)
             self.melds.append(kind)
 
-    def situation(self):
+    def situation(self, shanten):
         """(shanten, open or closed, riichi or quiet)"""
-        shanten = "?" if self.state is None else str(min(max(self.state.shanten, 0), 3))
         is_open = any(meld != "ankan" for meld in self.melds)
         return (
-            shanten,
+            str(min(max(shanten, 0), 3)),
             "open" if is_open else "closed",
             "riichi" if self.riichi else "quiet",
         )
@@ -138,10 +128,10 @@ def losses(lines, new_player, table):
             decision.record["game"],
             decision.hand,
             decision.seat,
-            table.turn,
+            decision.record["turn"],
             len(table.melds),
             table.hand_text(),
-            table.situation(),
+            table.situation(decision.record["shanten"]),
             cpu,
             best,
             float(values[best]) - float(values[cpu]),
@@ -215,13 +205,11 @@ def main():
     new_player = scorer.mortal_player_factory(
         args.libriichi, args.model, args.version, args.threads
     )
-    from libriichi.state import PlayerState
-
     summary = Summary()
     details = []
     for path in args.decisions:
         with open(path, encoding="utf-8") as lines:
-            for loss in losses(lines, new_player, Table(PlayerState)):
+            for loss in losses(lines, new_player, Table()):
                 summary.add(path, loss)
                 if loss.cpu != loss.mortal:
                     details.append((path, loss))

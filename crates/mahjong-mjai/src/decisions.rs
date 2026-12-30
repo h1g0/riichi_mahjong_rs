@@ -25,13 +25,18 @@
 //! into `reach` and `dahai`; every other action is one event.
 //!
 //! Without variants, the lines cover every decision the CPUs made instead, and
-//! have neither `variant` nor `alternative`. `scripts/find_weaknesses.py` reads
+//! have neither `variant` nor `alternative`. They add the `turn` (one more than
+//! the seat's own discards) and the `shanten` of the hand, any drawn tile
+//! included, with -1 for a complete hand. `scripts/find_weaknesses.py` reads
 //! those.
 
 use serde::Serialize;
 
+use mahjong_core::hand::Hand;
+use mahjong_core::hand_info::hand_analyzer::calc_shanten_number;
 use mahjong_server::cpu::client::CpuConfig;
 use mahjong_server::cpu::heuristics::HeuristicGroup;
+use mahjong_server::cpu::state::CpuGameState;
 use mahjong_server::protocol::{ClientAction, ServerEvent};
 use mahjong_server::simulation::{ComparedEvent, SimulationConfig, compare_decisions};
 use mahjong_server::table::GameSettings;
@@ -92,6 +97,10 @@ struct DecisionLine<'a> {
     game: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     variant: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    turn: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shanten: Option<i32>,
     cpu: Vec<MjaiEvent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     alternative: Option<Vec<MjaiEvent>>,
@@ -144,6 +153,8 @@ struct SeatStream {
     encoder: MjaiEncoder,
     /// Follows the encoded stream, to render the CPU's actions as mjai.
     decoder: MjaiDecoder,
+    /// What the seat knows, as its CPU keeps it.
+    state: CpuGameState,
     /// The hand so far.
     lines: String,
     /// Length of `lines` up to the last decision written; 0 without one.
@@ -202,6 +213,7 @@ impl SeatStream {
             actor,
             encoder: MjaiEncoder::new(player_names()),
             decoder: MjaiDecoder::with_settings(actor, settings.rules.clone()),
+            state: CpuGameState::new(),
             lines: String::new(),
             keep: 0,
             draw: None,
@@ -232,6 +244,7 @@ impl SeatStream {
                 _ => self.settle_draw(variants, game)?,
             }
         }
+        self.state.update(compared.event);
         if matches!(compared.event, ServerEvent::GameStarted { .. }) {
             self.flush(out);
             let start = MjaiEvent::StartGame {
@@ -293,6 +306,8 @@ impl SeatStream {
                 kind: "decision",
                 game,
                 variant: None,
+                turn: Some(self.state.turn()),
+                shanten: Some(self.shanten()),
                 cpu: self.declare(action),
                 alternative: None,
             };
@@ -307,6 +322,8 @@ impl SeatStream {
                 kind: "decision",
                 game,
                 variant: Some(&variant.name),
+                turn: None,
+                shanten: None,
                 cpu: self.declare(action),
                 alternative: Some(self.declare(alternative)),
             };
@@ -314,6 +331,14 @@ impl SeatStream {
             self.keep = self.lines.len();
         }
         Ok(())
+    }
+
+    /// The shanten of the hand the seat decides with, any drawn tile included.
+    fn shanten(&self) -> i32 {
+        let mut tiles = self.state.my_hand.clone();
+        tiles.extend(self.state.my_drawn);
+        let hand = Hand::new_with_melds(tiles, self.state.my_melds_for_analysis(), None);
+        calc_shanten_number(&hand).as_i32()
     }
 
     /// The mjai events that declare `action`, in order.

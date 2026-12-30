@@ -2,7 +2,6 @@
 
 import json
 import math
-import types
 import unittest
 
 import find_weaknesses as finder
@@ -19,8 +18,8 @@ def dahai(actor, pai):
     return event("dahai", actor=actor, pai=pai, tsumogiri=False)
 
 
-def decision(*cpu, game=0):
-    return event("decision", game=game, cpu=list(cpu))
+def decision(*cpu, game=0, turn=1, shanten=1):
+    return event("decision", game=game, turn=turn, shanten=shanten, cpu=list(cpu))
 
 
 def start(seat=1):
@@ -71,8 +70,7 @@ class TableTests(unittest.TestCase):
             ]
         )
         self.assertEqual(table.hand_text(), "3m 5mr 7m 1p 3p 4p 8p 1s 1s S C")
-        self.assertEqual(table.turn, 1)
-        self.assertEqual(table.situation(), ("?", "open", "quiet"))
+        self.assertEqual(table.situation(1), ("1", "open", "quiet"))
 
     def test_a_closed_quad_keeps_the_hand_closed(self):
         lines = start() + [
@@ -80,22 +78,18 @@ class TableTests(unittest.TestCase):
         ]
         table = self.follow(lines)
         self.assertEqual(table.melds, ["ankan"])
-        self.assertEqual(table.situation()[1], "closed")
+        self.assertEqual(table.situation(1)[1], "closed")
 
     def test_only_an_opponents_riichi_counts_and_only_in_its_hand(self):
         own = start() + [event("reach", actor=1)]
-        self.assertEqual(self.follow(own).situation()[2], "quiet")
+        self.assertEqual(self.follow(own).situation(1)[2], "quiet")
         other = start() + [event("reach", actor=3)]
-        self.assertEqual(self.follow(other).situation()[2], "riichi")
-        self.assertEqual(self.follow(other + start()).situation()[2], "quiet")
+        self.assertEqual(self.follow(other).situation(1)[2], "riichi")
+        self.assertEqual(self.follow(other + start()).situation(1)[2], "quiet")
 
-    def test_shanten_comes_from_the_state_and_is_grouped(self):
+    def test_shanten_is_grouped(self):
         for shanten, expected in [(-1, "0"), (0, "0"), (2, "2"), (5, "3")]:
-            state = types.SimpleNamespace(shanten=shanten, update=lambda line: None)
-            table = finder.Table(lambda seat: state)
-            for line in start():
-                table.update(line)
-            self.assertEqual(table.situation()[0], expected)
+            self.assertEqual(self.follow(start()).situation(shanten)[0], expected)
 
 
 class LossesTests(unittest.TestCase):
@@ -111,7 +105,7 @@ class LossesTests(unittest.TestCase):
     def test_the_loss_is_against_mortals_choice_at_the_decision(self):
         lines = start() + [
             event("tsumo", actor=1, pai="9s"),
-            decision(discard("1m")),
+            decision(discard("1m"), turn=4, shanten=0),
             dahai(1, "1m"),
             event("reach", actor=2),
         ]
@@ -121,7 +115,8 @@ class LossesTests(unittest.TestCase):
         self.assertEqual(scorer.action_name(out[0].mortal), "E")
         # The table is as the CPU saw it, before the discard and the riichi.
         self.assertEqual(out[0].tiles.split().count("1m"), 2)
-        self.assertEqual(out[0].situation[2], "quiet")
+        self.assertEqual(out[0].situation, ("0", "closed", "quiet"))
+        self.assertEqual(out[0].turn, 4)
 
     def test_decisions_mortal_cannot_value_are_left_out(self):
         lines = start() + [

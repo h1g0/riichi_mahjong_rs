@@ -23,8 +23,17 @@ fn export() -> String {
 /// One exported game, shared because playing it takes a debug build seconds.
 static EXPORT: LazyLock<String> = LazyLock::new(export);
 
+/// The same game with every decision, shared for the same reason.
+static EXPORT_ALL: LazyLock<String> = LazyLock::new(|| {
+    export_game(&cpu(), &[], &GameSettings::default(), 7, 1).expect("the game should finish")
+});
+
 fn lines() -> Vec<Value> {
-    EXPORT
+    parse(&EXPORT)
+}
+
+fn parse(export: &str) -> Vec<Value> {
+    export
         .lines()
         .map(|line| serde_json::from_str(line).expect("every line is JSON"))
         .collect()
@@ -52,6 +61,7 @@ fn every_decision_answers_an_event_the_seat_can_act_on() {
     for (decision, event, seat) in &decisions {
         assert_eq!(decision["game"], 7);
         assert_ne!(decision["cpu"], decision["alternative"]);
+        assert!(decision.get("turn").is_none() && decision.get("shanten").is_none());
         let own = &event["actor"] == *seat;
         let answerable = match event["type"].as_str().expect("an event has a type") {
             "tsumo" | "chi" | "pon" => own,
@@ -164,12 +174,7 @@ fn a_nine_terminals_prompt_belongs_to_the_draw_before_it() {
 
 #[test]
 fn without_variants_every_decision_is_written_once() {
-    let out =
-        export_game(&cpu(), &[], &GameSettings::default(), 7, 1).expect("the game should finish");
-    let lines: Vec<Value> = out
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("every line is JSON"))
-        .collect();
+    let lines = parse(&EXPORT_ALL);
     let decisions = answered(&lines);
     let mut own_discards = 0;
     for (decision, event, seat) in &decisions {
@@ -191,6 +196,44 @@ fn without_variants_every_decision_is_written_once() {
             assert!(next.is_none_or(|line| line["type"] != "decision"));
         }
     }
+}
+
+#[test]
+fn decisions_carry_the_turn_and_the_shanten_with_the_drawn_tile() {
+    let lines = parse(&EXPORT_ALL);
+    let (mut seat, mut event) = (&Value::Null, &Value::Null);
+    let (mut discards, mut calls, mut riichi) = (0, 0, 0);
+    for line in &lines {
+        match line["type"].as_str().expect("a line has a type") {
+            "start_game" => seat = &line["id"],
+            "start_kyoku" => discards = 0,
+            "decision" => {
+                // A turn taken by a call counts, and a replacement draw does
+                // not add one (#464).
+                assert_eq!(line["turn"], discards + 1);
+                calls += usize::from(event["type"] == "chi" || event["type"] == "pon");
+                let shanten = line["shanten"].as_i64().expect("a number");
+                match line["cpu"][0]["type"].as_str() {
+                    // The draw that reaches tenpai counts, so a riichi is
+                    // declared at 0 and a win at -1 (#464).
+                    Some("reach") => {
+                        assert!(shanten <= 0, "riichi at {shanten}-shanten");
+                        riichi += 1;
+                    }
+                    Some("hora") if event["type"] == "tsumo" => assert_eq!(shanten, -1),
+                    _ => {}
+                }
+            }
+            kind => {
+                discards += i32::from(kind == "dahai" && &line["actor"] == seat);
+            }
+        }
+        if line["type"] != "decision" {
+            event = line;
+        }
+    }
+    assert!(calls > 0, "the game should contain a discard after a call");
+    assert!(riichi > 0, "the game should contain a riichi");
 }
 
 #[test]
