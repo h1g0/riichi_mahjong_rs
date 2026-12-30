@@ -153,6 +153,7 @@ simulation rely on this.
 - [`hand_info/hand_analyzer.rs`](../crates/mahjong-core/src/hand_info/hand_analyzer.rs)
   — the analyzer: decomposes a hand into blocks and computes the shanten number
   (`calc_shanten_number`), including the seven-pairs and thirteen-orphans forms.
+  The number alone is worked out suit by suit, much faster than with the blocks.
   This is the hottest code in the project; the CPU calls it constantly.
 - [`winning_hand/checker.rs`](../crates/mahjong-core/src/winning_hand/checker.rs)
   — the yaku evaluation entry point. The individual checks are filed by han

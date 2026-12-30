@@ -153,7 +153,8 @@ let accepted: bool = driver.handle_action(seat, action);
 - [`hand.rs`](../crates/mahjong-core/src/hand.rs) — 手牌とツモ牌、副露。
 - [`hand_info/hand_analyzer.rs`](../crates/mahjong-core/src/hand_info/hand_analyzer.rs)
   — 解析器。手牌をブロックに分解し、シャンテン数を計算します
-  （`calc_shanten_number`）。七対子形・国士無双形も含みます。プロジェクト中で
+  （`calc_shanten_number`）。七対子形・国士無双形も含みます。シャンテン数だけなら
+  色ごとに計算するため、ブロックも求める場合よりずっと高速です。プロジェクト中で
   最も高頻度に呼ばれるコードで、CPU が絶えず叩いています。
 - [`winning_hand/checker.rs`](../crates/mahjong-core/src/winning_hand/checker.rs)
   — 役判定の入口。個々の判定は翻数ごとに分かれています（`check_1_han.rs`、

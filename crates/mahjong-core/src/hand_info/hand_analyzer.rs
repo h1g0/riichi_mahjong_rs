@@ -1,6 +1,8 @@
 use anyhow::{Result, anyhow};
 
+use std::cell::RefCell;
 use std::cmp::*;
+use std::collections::HashMap;
 use std::fmt;
 
 use crate::hand::Hand;
@@ -249,7 +251,7 @@ impl HandAnalyzer {
 
     /// Shanten and block decomposition for the normal form.
     fn analyze_normal_form(hand: &Hand) -> Result<HandAnalyzer> {
-        let (shanten_raw, tracking) = calc_normal_shanten::<FullTracking>(hand)?;
+        let (shanten_raw, tracking) = calc_normal_shanten(hand)?;
         let FullTracking {
             same3,
             sequential3,
@@ -519,9 +521,7 @@ pub fn calc_shanten_number(hand: &Hand) -> ShantenNumber {
     } else {
         i32::MAX
     };
-    let nm = calc_normal_shanten::<CountOnly>(hand)
-        .map(|(s, _)| s)
-        .unwrap_or(i32::MAX);
+    let nm = normal_shanten_by_suit(hand);
     ShantenNumber(min(min(sp, to), nm))
 }
 
@@ -552,9 +552,7 @@ pub fn calc_shanten_number_by_form(hand: &Hand, form: Form) -> ShantenNumber {
                 ShantenNumber::UNAVAILABLE
             }
         }
-        Form::Normal => calc_normal_shanten::<CountOnly>(hand)
-            .map(|(s, _)| ShantenNumber(s))
-            .unwrap_or(ShantenNumber::UNAVAILABLE),
+        Form::Normal => ShantenNumber(normal_shanten_by_suit(hand)),
     }
 }
 
@@ -607,190 +605,174 @@ fn calc_thirteen_orphans_shanten(t: &TileSummarize) -> i32 {
 }
 
 // ============================================================================
-// Shared shanten computation engine.
-//
-// The ShantenAccumulator trait lets the same recursive search run in two
-// modes: FullTracking records the block decomposition in Vecs, CountOnly
-// keeps bare counters. Monomorphization makes CountOnly effectively free.
+// Fast standard-form shanten.
+// ============================================================================
+
+/// The most partial blocks (pairs and two-tile shapes) that fit beside a
+/// number of heads (0 or 1) and of complete groups, or a negative number
+/// where the tiles do not make those.
+///
+/// Four groups complete a hand, but one with an extra tile can hold five.
+type SplitTable = [[i8; MAX_GROUPS + 1]; 2];
+
+const MAX_GROUPS: usize = 5;
+const NO_SPLIT: SplitTable = [[-1; MAX_GROUPS + 1]; 2];
+
+/// The standard-form shanten, or `i32::MAX` with more than four melds.
+///
+/// No block spans two suits, so each suit is split on its own and the best
+/// splits are then combined. [`calc_normal_shanten`] searches the whole hand
+/// at once, which multiplies the splits of the suits where this adds them.
+fn normal_shanten_by_suit(hand: &Hand) -> i32 {
+    let melds = hand.melds().len();
+    if melds > 4 {
+        return i32::MAX;
+    }
+    let tiles = summarize_unmelded_tiles(hand);
+    let (suits, honours) = tiles.split_at(27);
+    let mut best_splits = NO_SPLIT;
+    best_splits[0][0] = 0;
+    for suit in suits.as_chunks::<9>().0 {
+        if suit.iter().any(|&count| count > 0) {
+            best_splits = combine_splits(&best_splits, &cached_split_suit(suit));
+        }
+    }
+    for &count in honours {
+        if count < 2 {
+            continue;
+        }
+        // A pair, a head or a triplet; four copies are also a head and a pair.
+        let mut splits = NO_SPLIT;
+        splits[0][0] = 1;
+        splits[0][1] = if count >= 3 { 0 } else { -1 };
+        splits[1][0] = if count >= 4 { 1 } else { 0 };
+        best_splits = combine_splits(&best_splits, &splits);
+    }
+
+    let mut best = i32::MAX;
+    for (heads, by_groups) in best_splits.iter().enumerate() {
+        for (groups, &partial) in by_groups.iter().enumerate() {
+            if partial >= 0 {
+                let groups = groups + melds;
+                let partial = (partial as usize).min(4_usize.saturating_sub(groups));
+                best = best.min(8 - (groups * 2 + partial + heads) as i32);
+            }
+        }
+    }
+    best
+}
+
+/// How many suits' splits to remember; the memory stays under a megabyte.
+const SPLIT_CACHE_SIZE: usize = 1 << 14;
+
+thread_local! {
+    /// The splits of the suits seen lately. The hands the CPU compares differ
+    /// by a tile or two, so nearly every suit comes up again.
+    static SPLIT_CACHE: RefCell<HashMap<u32, SplitTable>> = RefCell::default();
+}
+
+/// [`split_suit`], remembered.
+fn cached_split_suit(suit: &[u32; 9]) -> SplitTable {
+    let key = suit.iter().fold(0, |key, &count| key * 5 + count.min(4));
+    SPLIT_CACHE.with_borrow_mut(|cache| {
+        if cache.len() >= SPLIT_CACHE_SIZE {
+            cache.clear();
+        }
+        *cache.entry(key).or_insert_with(|| split_suit(suit))
+    })
+}
+
+/// The best splits of the tiles of one suit.
+///
+/// Goes up the ranks and takes every block at its lowest one. What is left
+/// to decide then depends only on the copies still free at the next two
+/// ranks, so one table for each such pair of numbers is enough.
+fn split_suit(suit: &[u32; 9]) -> SplitTable {
+    // Indexed by the free copies at this rank and at the next.
+    let mut tables = [[NO_SPLIT; 5]; 5];
+    let copies = |rank: usize| suit.get(rank).map_or(0, |&count| count.min(4) as usize);
+    tables[copies(0)][copies(1)][0][0] = 0;
+    for rank in 0..9 {
+        let mut next_tables = [[NO_SPLIT; 5]; 5];
+        let after_next = copies(rank + 2);
+        for (here, by_next) in tables.iter().enumerate() {
+            for (next, table) in by_next.iter().enumerate() {
+                if table.iter().flatten().all(|&partial| partial < 0) {
+                    continue;
+                }
+                for triplet in 0..=here / 3 {
+                    let here = here - triplet * 3;
+                    for run in 0..=here.min(next).min(after_next) {
+                        let (here, next, after_next) = (here - run, next - run, after_next - run);
+                        // Four copies are a head and a pair, but not two
+                        // pairs beside a head.
+                        for (head, pair) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                            if (head + pair) * 2 > here {
+                                continue;
+                            }
+                            let here = here - (head + pair) * 2;
+                            for open in 0..=here.min(next) {
+                                for gapped in 0..=(here - open).min(after_next) {
+                                    add_blocks(
+                                        &mut next_tables[next - open][after_next - gapped],
+                                        table,
+                                        [head, triplet + run, pair + open + gapped],
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        tables = next_tables;
+    }
+    tables[0][0]
+}
+
+/// Takes `[heads, groups, partial]` blocks more than `from` and keeps what
+/// improves `into`.
+fn add_blocks(into: &mut SplitTable, from: &SplitTable, [heads, groups, partial]: [usize; 3]) {
+    for from_heads in 0..2 - heads {
+        for from_groups in 0..=MAX_GROUPS - groups {
+            let so_far = from[from_heads][from_groups];
+            if so_far >= 0 {
+                let best = &mut into[from_heads + heads][from_groups + groups];
+                *best = (*best).max(so_far + partial as i8);
+            }
+        }
+    }
+}
+
+/// The best splits of two sets of tiles that share no block.
+fn combine_splits(a: &SplitTable, b: &SplitTable) -> SplitTable {
+    let mut combined = NO_SPLIT;
+    for (heads_a, heads_b) in [(0, 0), (0, 1), (1, 0)] {
+        for groups_a in 0..=MAX_GROUPS {
+            for groups_b in 0..=MAX_GROUPS - groups_a {
+                let (x, y) = (a[heads_a][groups_a], b[heads_b][groups_b]);
+                if x >= 0 && y >= 0 {
+                    let best = &mut combined[heads_a + heads_b][groups_a + groups_b];
+                    *best = (*best).max(x + y);
+                }
+            }
+        }
+    }
+    combined
+}
+
+// ============================================================================
+// Shanten with the block decomposition.
 // ============================================================================
 
 /// Independent blocks extracted by preprocessing.
-trait PreprocessResult {
-    fn same3_count(&self) -> usize;
-    fn seq3_count(&self) -> usize;
-}
-
-/// Abstracts block bookkeeping during the shanten search.
-trait ShantenAccumulator: Sized {
-    type Preprocess: PreprocessResult;
-
-    /// Preprocessing: record fixed melds, then pull out independent blocks.
-    fn preprocess(t: &mut TileSummarize, melds: &[Meld]) -> Result<Self::Preprocess>;
-
-    /// Creates an empty tracking state.
-    fn new_tracking() -> Self;
-
-    fn push_same3(&mut self, tile: usize);
-    fn pop_same3(&mut self);
-    fn same3_count(&self) -> usize;
-
-    fn push_seq3(&mut self, tile: usize);
-    fn pop_seq3(&mut self);
-    fn seq3_count(&self) -> usize;
-
-    fn push_same2(&mut self, tile: usize);
-    fn pop_same2(&mut self);
-    fn same2_count(&self) -> usize;
-
-    fn push_seq2(&mut self, tile1: usize, tile2: usize);
-    fn pop_seq2(&mut self);
-    fn seq2_count(&self) -> usize;
-
-    /// Called when a new best result is found; snapshots the current state.
-    fn snapshot_best(&self, pre: &Self::Preprocess, t: &TileSummarize, head: usize) -> Self;
-
-    /// Merges the preprocessed independent blocks into the final result.
-    fn finalize(self, pre: Self::Preprocess) -> Self;
-}
-
-// Fast counter-only mode.
-struct CountOnlyPreprocess {
-    same3: usize,
-    seq3: usize,
-}
-
-impl PreprocessResult for CountOnlyPreprocess {
-    #[inline(always)]
-    fn same3_count(&self) -> usize {
-        self.same3
-    }
-    #[inline(always)]
-    fn seq3_count(&self) -> usize {
-        self.seq3
-    }
-}
-
-struct CountOnly {
-    same3: usize,
-    seq3: usize,
-    same2: usize,
-    seq2: usize,
-}
-
-impl ShantenAccumulator for CountOnly {
-    type Preprocess = CountOnlyPreprocess;
-
-    fn preprocess(t: &mut TileSummarize, melds: &[Meld]) -> Result<CountOnlyPreprocess> {
-        let same3 = melds
-            .iter()
-            .filter(|meld| meld.category != MeldType::Chi)
-            .count()
-            + extract_independent_same3(t);
-        let seq3 = melds
-            .iter()
-            .filter(|meld| meld.category == MeldType::Chi)
-            .count()
-            + extract_independent_seq3(t);
-        let _ = remove_independent_singles(t);
-        Ok(CountOnlyPreprocess { same3, seq3 })
-    }
-
-    #[inline(always)]
-    fn new_tracking() -> Self {
-        CountOnly {
-            same3: 0,
-            seq3: 0,
-            same2: 0,
-            seq2: 0,
-        }
-    }
-
-    #[inline(always)]
-    fn push_same3(&mut self, _tile: usize) {
-        self.same3 += 1;
-    }
-    #[inline(always)]
-    fn pop_same3(&mut self) {
-        self.same3 -= 1;
-    }
-    #[inline(always)]
-    fn same3_count(&self) -> usize {
-        self.same3
-    }
-
-    #[inline(always)]
-    fn push_seq3(&mut self, _tile: usize) {
-        self.seq3 += 1;
-    }
-    #[inline(always)]
-    fn pop_seq3(&mut self) {
-        self.seq3 -= 1;
-    }
-    #[inline(always)]
-    fn seq3_count(&self) -> usize {
-        self.seq3
-    }
-
-    #[inline(always)]
-    fn push_same2(&mut self, _tile: usize) {
-        self.same2 += 1;
-    }
-    #[inline(always)]
-    fn pop_same2(&mut self) {
-        self.same2 -= 1;
-    }
-    #[inline(always)]
-    fn same2_count(&self) -> usize {
-        self.same2
-    }
-
-    #[inline(always)]
-    fn push_seq2(&mut self, _tile1: usize, _tile2: usize) {
-        self.seq2 += 1;
-    }
-    #[inline(always)]
-    fn pop_seq2(&mut self) {
-        self.seq2 -= 1;
-    }
-    #[inline(always)]
-    fn seq2_count(&self) -> usize {
-        self.seq2
-    }
-
-    #[inline(always)]
-    fn snapshot_best(&self, _pre: &CountOnlyPreprocess, _t: &TileSummarize, _head: usize) -> Self {
-        // Counters carry no state worth snapshotting.
-        CountOnly {
-            same3: 0,
-            seq3: 0,
-            same2: 0,
-            seq2: 0,
-        }
-    }
-
-    #[inline(always)]
-    fn finalize(self, _pre: CountOnlyPreprocess) -> Self {
-        self
-    }
-}
-
-// Full mode: records every block in Vecs for yaku and fu evaluation.
-
 struct FullTrackingPreprocess {
     same3: Vec<Same3>,
     seq3: Vec<Sequential3>,
     singles: Vec<TileType>,
 }
 
-impl PreprocessResult for FullTrackingPreprocess {
-    fn same3_count(&self) -> usize {
-        self.same3.len()
-    }
-    fn seq3_count(&self) -> usize {
-        self.seq3.len()
-    }
-}
-
+/// The blocks taken so far in the shanten search.
 struct FullTracking {
     same3: Vec<Same3>,
     sequential3: Vec<Sequential3>,
@@ -799,9 +781,8 @@ struct FullTracking {
     single: Vec<TileType>,
 }
 
-impl ShantenAccumulator for FullTracking {
-    type Preprocess = FullTrackingPreprocess;
-
+impl FullTracking {
+    /// Records the fixed melds, then pulls out independent blocks.
     fn preprocess(t: &mut TileSummarize, melds: &[Meld]) -> Result<FullTrackingPreprocess> {
         let (mut same3, mut seq3) = fixed_meld_blocks(melds)?;
         same3.extend(extract_independent_same3_full(t)?);
@@ -904,7 +885,7 @@ impl ShantenAccumulator for FullTracking {
 }
 
 /// Entry point for the normal-form shanten search.
-fn calc_normal_shanten<A: ShantenAccumulator>(hand: &Hand) -> Result<(i32, A)> {
+fn calc_normal_shanten(hand: &Hand) -> Result<(i32, FullTracking)> {
     if hand.melds().len() > 4 {
         return Err(anyhow!("a hand cannot contain more than four melds"));
     }
@@ -912,9 +893,9 @@ fn calc_normal_shanten<A: ShantenAccumulator>(hand: &Hand) -> Result<(i32, A)> {
     let mut t = summarize_unmelded_tiles(hand);
     let mut best = i32::MAX;
 
-    let pre = A::preprocess(&mut t, hand.melds())?;
-    let mut acc = A::new_tracking();
-    let mut best_acc = A::new_tracking();
+    let pre = FullTracking::preprocess(&mut t, hand.melds())?;
+    let mut acc = FullTracking::new_tracking();
+    let mut best_acc = FullTracking::new_tracking();
 
     // Try each candidate pair as the head.
     for i in 0..Tile::LEN {
@@ -934,14 +915,14 @@ fn calc_normal_shanten<A: ShantenAccumulator>(hand: &Hand) -> Result<(i32, A)> {
 }
 
 /// Phase 1: recursively extract groups (triplets and sequences).
-fn find_mentsu<A: ShantenAccumulator>(
+fn find_mentsu(
     idx: usize,
-    pre: &A::Preprocess,
-    acc: &mut A,
+    pre: &FullTrackingPreprocess,
+    acc: &mut FullTracking,
     head: usize,
     t: &mut TileSummarize,
     best: &mut i32,
-    best_acc: &mut A,
+    best_acc: &mut FullTracking,
 ) {
     for i in idx..Tile::LEN {
         if t[i] >= 3 {
@@ -966,7 +947,7 @@ fn find_mentsu<A: ShantenAccumulator>(
 
     // With all groups extracted, move on to partial sequences and pairs.
     // Leftover tiles can sit below the current index, so restart from 0.
-    let block3 = pre.same3_count() + pre.seq3_count() + acc.same3_count() + acc.seq3_count();
+    let block3 = pre.same3.len() + pre.seq3.len() + acc.same3_count() + acc.seq3_count();
     let mut ctx = TatsuSearch {
         block3,
         head,
@@ -978,18 +959,18 @@ fn find_mentsu<A: ShantenAccumulator>(
 }
 
 /// Phase 2: recursively extract pairs and partial sequences.
-struct TatsuSearch<'a, A: ShantenAccumulator> {
+struct TatsuSearch<'a> {
     block3: usize,
     head: usize,
-    pre: &'a A::Preprocess,
+    pre: &'a FullTrackingPreprocess,
     best: &'a mut i32,
-    best_acc: &'a mut A,
+    best_acc: &'a mut FullTracking,
 }
 
-fn find_tatsu<A: ShantenAccumulator>(
+fn find_tatsu(
     idx: usize,
-    ctx: &mut TatsuSearch<'_, A>,
-    acc: &mut A,
+    ctx: &mut TatsuSearch<'_>,
+    acc: &mut FullTracking,
     t: &mut TileSummarize,
 ) {
     // Score the current decomposition.
@@ -1056,18 +1037,6 @@ fn is_isolated(t: &TileSummarize, i: usize) -> bool {
     left2 && left1 && right1 && right2
 }
 
-/// Extracts independent triplets (count only).
-fn extract_independent_same3(t: &mut TileSummarize) -> usize {
-    let mut count = 0;
-    for i in 0..Tile::LEN {
-        if t[i] >= 3 && is_isolated(t, i) {
-            t[i] -= 3;
-            count += 1;
-        }
-    }
-    count
-}
-
 /// Extracts independent triplets (as a Vec).
 fn extract_independent_same3_full(t: &mut TileSummarize) -> Result<Vec<Same3>> {
     let mut result = Vec::new();
@@ -1113,15 +1082,6 @@ fn extract_independent_seq3_impl(t: &mut TileSummarize, mut on_found: impl FnMut
     }
 }
 
-/// Extracts independent sequences (count only).
-fn extract_independent_seq3(t: &mut TileSummarize) -> usize {
-    let mut count = 0usize;
-    extract_independent_seq3_impl(t, |_l, n| {
-        count += n as usize;
-    });
-    count
-}
-
 /// Extracts independent sequences (as a Vec).
 fn extract_independent_seq3_full(t: &mut TileSummarize) -> Result<Vec<Sequential3>> {
     let mut result = Vec::new();
@@ -1144,18 +1104,6 @@ fn extract_independent_seq3_full(t: &mut TileSummarize) -> Result<Vec<Sequential
         return Err(e);
     }
     Ok(result)
-}
-
-/// Removes independent isolated tiles (count only).
-fn remove_independent_singles(t: &mut TileSummarize) -> usize {
-    let mut count = 0;
-    for i in 0..Tile::LEN {
-        if t[i] == 1 && is_isolated(t, i) {
-            t[i] -= 1;
-            count += 1;
-        }
-    }
-    count
 }
 
 /// Removes independent isolated tiles (as a Vec).
@@ -1207,6 +1155,55 @@ mod tests {
                 .shanten
                 .is_ready()
         );
+    }
+
+    /// Splitting suit by suit must give the shanten that the search over the
+    /// whole hand gives, on any hand: scattered, near a flush, or melded.
+    #[test]
+    fn calc_shanten_number_matches_analyzer_on_random_hands() {
+        use crate::hand_info::meld::MeldFrom;
+        use rand::seq::SliceRandom;
+        use rand::{SeedableRng, rngs::StdRng};
+
+        let mut rng = StdRng::seed_from_u64(466);
+        let decks: [Vec<TileType>; 4] = [
+            (0..34).collect(),
+            (0..18).collect(),
+            (9..18).chain(27..34).collect(),
+            (18..27).collect(),
+        ];
+        let melds = [
+            (MeldType::Pon, [Tile::Z7; 3]),
+            (MeldType::Chi, [Tile::M1, Tile::M2, Tile::M3]),
+        ]
+        .map(|(category, tiles)| Meld {
+            tiles: tiles.map(Tile::new).to_vec(),
+            category,
+            from: MeldFrom::Previous,
+            called_tile: None,
+        });
+        for round in 0..2000 {
+            let kinds = &decks[round % decks.len()];
+            let mut wall: Vec<Tile> = kinds
+                .iter()
+                .flat_map(|&kind| [Tile::new(kind); 4])
+                .collect();
+            wall.shuffle(&mut rng);
+            for melded in 0..=melds.len() {
+                for drawn in 0..=1 {
+                    let tiles = wall[..13 - melded * 3 + drawn].to_vec();
+                    let hand = Hand::new_with_melds(tiles, melds[..melded].to_vec(), None);
+                    assert_eq!(
+                        calc_shanten_number_by_form(&hand, Form::Normal),
+                        HandAnalyzer::new_by_form(&hand, Form::Normal)
+                            .unwrap()
+                            .shanten,
+                        "{}",
+                        hand.to_short_string()
+                    );
+                }
+            }
+        }
     }
 
     /// The fast path must agree with HandAnalyzer::new_by_form.
