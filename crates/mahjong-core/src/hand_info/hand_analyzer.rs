@@ -509,20 +509,22 @@ fn enumerate_complete_groups(
 /// block decomposition and Vec bookkeeping, for hot paths such as the CPU
 /// discard evaluation.
 pub fn calc_shanten_number(hand: &Hand) -> ShantenNumber {
-    let t = hand.summarize_tiles();
-    let is_closed = hand.melds().is_empty();
-    let sp = if is_closed {
-        calc_seven_pairs_shanten(&t).0
-    } else {
-        i32::MAX
-    };
-    let to = if is_closed {
-        calc_thirteen_orphans_shanten(&t)
-    } else {
-        i32::MAX
-    };
-    let nm = normal_shanten_by_suit(hand);
-    ShantenNumber(min(min(sp, to), nm))
+    calc_shanten_number_of_counts(&summarize_unmelded_tiles(hand), hand.melds().len())
+}
+
+/// [`calc_shanten_number`] of a hand given as the number of its unmelded
+/// tiles of each kind and its number of melds, for callers that try many
+/// hands a tile apart.
+pub fn calc_shanten_number_of_counts(tiles: &TileSummarize, melds: usize) -> ShantenNumber {
+    let normal = normal_shanten_by_suit(tiles, melds);
+    if melds > 0 {
+        return ShantenNumber(normal);
+    }
+    let seven_pairs = calc_seven_pairs_shanten(tiles).0;
+    ShantenNumber(min(
+        normal,
+        min(seven_pairs, calc_thirteen_orphans_shanten(tiles)),
+    ))
 }
 
 /// Computes only the shanten number for one winning form, quickly.
@@ -552,7 +554,10 @@ pub fn calc_shanten_number_by_form(hand: &Hand, form: Form) -> ShantenNumber {
                 ShantenNumber::UNAVAILABLE
             }
         }
-        Form::Normal => ShantenNumber(normal_shanten_by_suit(hand)),
+        Form::Normal => ShantenNumber(normal_shanten_by_suit(
+            &summarize_unmelded_tiles(hand),
+            hand.melds().len(),
+        )),
     }
 }
 
@@ -623,12 +628,10 @@ const NO_SPLIT: SplitTable = [[-1; MAX_GROUPS + 1]; 2];
 /// No block spans two suits, so each suit is split on its own and the best
 /// splits are then combined. [`calc_normal_shanten`] searches the whole hand
 /// at once, which multiplies the splits of the suits where this adds them.
-fn normal_shanten_by_suit(hand: &Hand) -> i32 {
-    let melds = hand.melds().len();
+fn normal_shanten_by_suit(tiles: &TileSummarize, melds: usize) -> i32 {
     if melds > 4 {
         return i32::MAX;
     }
-    let tiles = summarize_unmelded_tiles(hand);
     let (suits, honours) = tiles.split_at(27);
     let mut best_splits = NO_SPLIT;
     best_splits[0][0] = 0;

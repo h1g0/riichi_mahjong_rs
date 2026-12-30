@@ -9,6 +9,7 @@ pub mod client;
 pub mod defense;
 pub mod evaluator;
 pub mod heuristics;
+mod lookahead;
 pub mod personalities;
 pub mod state;
 mod yaku_route;

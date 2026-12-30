@@ -278,6 +278,7 @@ pub fn select_best_discard(
     };
 
     let params = &config.params;
+    let points_ahead = heuristics::points_ahead_bonuses(&ctx, candidates);
     let mut scored: Vec<(usize, f64)> = candidates
         .iter()
         .enumerate()
@@ -295,7 +296,7 @@ pub fn select_best_discard(
             }
 
             // Heuristic adjustments; only those enabled for the level apply.
-            score += heuristics::discard_adjustment(&ctx, c);
+            score += heuristics::discard_adjustment(&ctx, c) + points_ahead[i];
 
             (i, score)
         })

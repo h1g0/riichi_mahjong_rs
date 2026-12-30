@@ -1088,8 +1088,8 @@ fn test_composite_standard_is_off_by_default() {
 
     // 12244m 7789p 336s South, drawing Green: seven pairs is one step
     // closer than the standard form. Draws are left: with none, the last
-    // discard's safety outweighs the shanten. The second acceptance, off
-    // here, favours the closer seven pairs with either setting.
+    // discard's safety outweighs the shanten. The rules that look further
+    // ahead, off here, favour the closer seven pairs with either setting.
     let mut hand = drawn_hand(
         &[
             Tile::M2,
@@ -1119,7 +1119,13 @@ fn test_composite_standard_is_off_by_default() {
             .find(|c| c.tile.get() == tile.get())
             .map(|c| (c.tile.get(), c.shanten.as_i32()))
     };
-    let alone = |config: CpuConfig| best(&config.without_group(HeuristicGroup::SecondAcceptance));
+    let alone = |config: CpuConfig| {
+        best(
+            &config
+                .without_group(HeuristicGroup::SecondAcceptance)
+                .without_group(HeuristicGroup::PointsAhead),
+        )
+    };
     assert_eq!(best(&default), Some((Tile::Z6, 2)));
     assert_eq!(alone(default), Some((Tile::Z6, 2)));
     assert_eq!(alone(on), Some((Tile::M2, 3)));
@@ -4280,7 +4286,9 @@ fn test_estimate_ron_points_keeps_a_double_yakuman() {
         Tile::Z6,
         Tile::Z7,
     ]);
-    let points = |state: &CpuGameState| estimate_ron_points(state, &orphans, &[], Tile::M1, false);
+    let points = |state: &CpuGameState| {
+        estimate_ron_points(state, &orphans, &[], Tile::M1, RiichiTiming::Never)
+    };
 
     state.double_yakuman = true;
     assert_eq!(points(&state), Some(64000));
@@ -4819,7 +4827,8 @@ fn test_dora_acceptance_keeps_the_shape_that_draws_dora() {
     // reverse. Without the group the tie goes to the first tile in hand
     // order, whatever the dora.
     let default = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
-    let config = default.clone().with_group(HeuristicGroup::DoraAcceptance);
+    let without = default.clone().without_group(HeuristicGroup::PointsAhead);
+    let config = without.clone().with_group(HeuristicGroup::DoraAcceptance);
     let mut reordered = TWO_SIDED_CHOICE;
     reordered[..4].copy_from_slice(&[Tile::M6, Tile::M7, Tile::M3, Tile::M4]);
     for hand in [TWO_SIDED_CHOICE, reordered] {
@@ -4832,13 +4841,21 @@ fn test_dora_acceptance_keeps_the_shape_that_draws_dora() {
     // Off by default.
     assert!(!default.uses(HeuristicGroup::DoraAcceptance));
     assert_eq!(
-        dora_acceptance_discard(&TWO_SIDED_CHOICE, Tile::M1, &default),
+        dora_acceptance_discard(&TWO_SIDED_CHOICE, Tile::M1, &without),
         Tile::M3
     );
     assert_eq!(
-        dora_acceptance_discard(&reordered, Tile::M1, &default),
+        dora_acceptance_discard(&reordered, Tile::M1, &without),
         Tile::M6
     );
+
+    // This close to tenpai, the points of the wins say the same by default.
+    for hand in [TWO_SIDED_CHOICE, reordered] {
+        let from_67 = dora_acceptance_discard(&hand, Tile::M1, &default);
+        assert!(matches!(from_67, Tile::M6 | Tile::M7), "dora 2m: {from_67}");
+        let from_34 = dora_acceptance_discard(&hand, Tile::M7, &default);
+        assert!(matches!(from_34, Tile::M3 | Tile::M4), "dora 8m: {from_34}");
+    }
 }
 
 #[test]
@@ -5182,9 +5199,10 @@ fn closed_shape_or_wide_hand() -> CpuGameState {
 fn test_near_tenpai_the_wider_discard_beats_a_shape_preference() {
     let mut state = closed_shape_or_wide_hand();
     state.dora_indicators = vec![Tile::new(Tile::P2)];
-    // The second acceptance prefers the same discard here.
+    // The rules that look further ahead prefer the same discard here.
     let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
-        .without_group(HeuristicGroup::SecondAcceptance);
+        .without_group(HeuristicGroup::SecondAcceptance)
+        .without_group(HeuristicGroup::PointsAhead);
     let discard = |config: &CpuConfig| {
         let candidates = crate::cpu::evaluator::evaluate_discards(&state, config);
         crate::cpu::evaluator::select_best_discard(&candidates, config, true, &state)
@@ -5335,7 +5353,9 @@ fn test_second_acceptance_picks_the_wider_next_hand_between_equal_discards() {
         Tile::S6,
     );
     state.dora_indicators = vec![Tile::new(Tile::Z3)];
-    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    // The points ahead prefer the same discard here.
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .without_group(HeuristicGroup::PointsAhead);
     let candidates = evaluate_discards(&state, &config);
     let find = |tile: u32| {
         candidates
@@ -5453,5 +5473,109 @@ fn test_second_acceptance_counts_along_the_route() {
         if [Tile::Z1, Tile::S3].contains(&candidate.tile.get()) {
             assert_eq!(second_acceptance_bonus(&ctx, &candidate), expected);
         }
+    }
+}
+
+#[test]
+fn test_points_ahead_keep_the_draw_that_completes_a_yaku() {
+    // 23455668m 678p 468s: 8m and 4s leave the same draws and waits, but
+    // only 4s keeps 678 in all three suits.
+    let mut state = riichi_state(
+        &[
+            Tile::M2,
+            Tile::M3,
+            Tile::M4,
+            Tile::M5,
+            Tile::M6,
+            Tile::M6,
+            Tile::M8,
+            Tile::P6,
+            Tile::P7,
+            Tile::P8,
+            Tile::S4,
+            Tile::S6,
+            Tile::S8,
+        ],
+        Tile::M5,
+    );
+    state.scores = [25000; 4];
+    state.dora_indicators = vec![Tile::new(Tile::Z3)];
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let ctx = attack_ctx(&state, &config);
+    let candidates = evaluate_discards(&state, &config);
+    let find = |tile: u32| {
+        candidates
+            .iter()
+            .find(|c| c.tile.get() == tile)
+            .expect("a candidate")
+    };
+    let (eight, four) = (find(Tile::M8), find(Tile::S4));
+    assert_eq!(eight.acceptance_count, four.acceptance_count);
+    assert_eq!(
+        second_acceptance_bonus(&ctx, eight),
+        second_acceptance_bonus(&ctx, four)
+    );
+    let bonuses = points_ahead_bonuses(&ctx, &[four.clone(), eight.clone()]);
+    assert!(bonuses[0] > bonuses[1]);
+
+    let discard = |config: &CpuConfig| {
+        crate::cpu::evaluator::select_best_discard(&candidates, config, true, &state)
+            .map(|t| t.get())
+    };
+    assert_eq!(discard(&config), Some(Tile::S4));
+    let without = config.clone().without_group(HeuristicGroup::PointsAhead);
+    assert_eq!(discard(&without), Some(Tile::M8));
+}
+
+#[test]
+fn test_points_ahead_are_for_attacking_discards_near_tenpai_that_keep_the_shanten() {
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    // 468m 23445788p 247s: two steps from tenpai.
+    let mut two_steps = closed_shape_or_wide_hand();
+    two_steps.scores = [25000; 4];
+    // 147m 258p 369s 1234z +5z: far from anything.
+    let mut far = riichi_state(
+        &[
+            Tile::M1,
+            Tile::M4,
+            Tile::M7,
+            Tile::P2,
+            Tile::P5,
+            Tile::P8,
+            Tile::S3,
+            Tile::S6,
+            Tile::S9,
+            Tile::Z1,
+            Tile::Z2,
+            Tile::Z3,
+            Tile::Z4,
+        ],
+        Tile::Z5,
+    );
+    far.scores = [25000; 4];
+    for (state, near) in [(&two_steps, true), (&far, false)] {
+        let candidates = evaluate_discards(state, &config);
+        let ctx = attack_ctx(state, &config);
+        for (candidate, bonus) in candidates
+            .iter()
+            .zip(points_ahead_bonuses(&ctx, &candidates))
+        {
+            let expected = near && candidate.shanten.as_i32() == 2;
+            assert_eq!(bonus > 0.0, expected, "{}", candidate.tile);
+        }
+        // While defending, safety alone decides.
+        let folding = DiscardContext {
+            attacking: false,
+            ..ctx
+        };
+        let bonuses = points_ahead_bonuses(&folding, &candidates);
+        assert!(bonuses.iter().all(|&bonus| bonus == 0.0));
+    }
+    // Two draws of our own take 8 tiles; with fewer, no tenpai will come.
+    let candidates = evaluate_discards(&two_steps, &config);
+    for (remaining_tiles, near) in [(8, true), (7, false)] {
+        two_steps.remaining_tiles = remaining_tiles;
+        let bonuses = points_ahead_bonuses(&attack_ctx(&two_steps, &config), &candidates);
+        assert_eq!(bonuses.iter().any(|&bonus| bonus > 0.0), near);
     }
 }

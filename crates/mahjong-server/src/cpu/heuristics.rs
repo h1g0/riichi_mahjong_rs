@@ -26,6 +26,7 @@ use super::evaluator::{
     DiscardCandidate, count_acceptance, count_acceptance_by, count_dora,
     count_second_acceptance_by, estimate_hand_value, get_yakuhai_types, pei_dora_count,
 };
+use super::lookahead::Lookahead;
 use super::state::CpuGameState;
 use super::yaku_route::yaku_aware_shanten;
 
@@ -158,6 +159,9 @@ heuristic_groups! {
     /// One or two steps from tenpai, weigh how many tiles the hand can draw
     /// after the next one that advances it.
     SecondAcceptance,
+    /// One or two steps from tenpai, weigh the points of the tenpais a
+    /// discard leads to.
+    PointsAhead,
     // The groups below are off by default; see `OFF_BY_DEFAULT`.
     /// Keep one safe tile until tenpai, for the first discard after a
     /// riichi (#400). Off by default.
@@ -679,7 +683,7 @@ fn near_tenpai_acceptance_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f
 /// counts for less.
 ///
 /// In East-South games (2,000 duplicate pairs on each of two seeds) these
-/// placed 0.051 ± 0.011 better and scored 822 ± 144 points a game more than
+/// placed 0.051 ± 0.011 better and scored 830 ± 144 points a game more than
 /// no bonus. On the first seed, weights up to four times as large gained
 /// about as much.
 const ONE_STEP_SECOND_ACCEPTANCE_WEIGHT: f64 = 0.2;
@@ -729,6 +733,70 @@ fn second_acceptance_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
     let visible = ctx.state.visible_tile_counts();
     let pairs = count_second_acceptance_by(&remaining, &melds, &visible, shanten, shanten_of);
     f64::from(pairs) * weight
+}
+
+/// Added for every 1,000 points that a discard one step from tenpai can win
+/// by each pair of a tile that makes tenpai and a tile that then wins (see
+/// [`Lookahead`]).
+///
+/// In East-South games (2,000 duplicate pairs on each of two seeds) this
+/// placed 0.026 ± 0.011 better and scored 419 ± 133 points a game more than
+/// no bonus. On the seed that chose the weight, twice as much gained the same
+/// and four times as much gained less, as did counting the points in place of
+/// [`ONE_STEP_SECOND_ACCEPTANCE_WEIGHT`] rather than beside it.
+const ONE_STEP_POINTS_WEIGHT: f64 = 0.1;
+
+/// Added likewise for each run of three tiles, two steps from tenpai. There
+/// are many times as many.
+///
+/// Measured like the weight above and on top of it, this placed 0.033 ± 0.010
+/// better and scored 295 ± 125 points a game more. On the seed that chose it,
+/// half as much and 2.5 times as much gained less, all within the error.
+const TWO_STEP_POINTS_WEIGHT: f64 = 0.004;
+
+/// Near tenpai, prefer the discards that lead to the most points (normal+).
+///
+/// The estimated value looks at the hand as it is, so it cannot tell a draw
+/// that completes a yaku from one that does not, and the second acceptance
+/// counts every winning tile alike.
+///
+/// Returns one adjustment for each candidate, on top of
+/// [`discard_adjustment`]: the discards of a turn lead to the same hands, so
+/// rating them together saves most of the work. No adjustment while
+/// defending, where safety must win, with too few draws of our own left to
+/// reach tenpai, nor for discards a step behind others.
+pub fn points_ahead_bonuses(ctx: &DiscardContext, candidates: &[DiscardCandidate]) -> Vec<f64> {
+    let none = vec![0.0; candidates.len()];
+    if !ctx.attacking
+        || ctx.config.level < CpuLevel::Normal
+        || !ctx.config.uses(HeuristicGroup::PointsAhead)
+    {
+        return none;
+    }
+    let nearest = candidates.iter().map(|c| c.shanten).min();
+    let (steps, weight) = match nearest.map(|shanten| shanten.as_i32()) {
+        Some(1) => (1, ONE_STEP_POINTS_WEIGHT),
+        Some(2) => (2, TWO_STEP_POINTS_WEIGHT),
+        _ => return none,
+    };
+    if ctx.state.remaining_tiles < steps * ctx.state.player_count() {
+        return none;
+    }
+    let mut lookahead = Lookahead::new(ctx.state, steps);
+    let bonuses: Vec<f64> = candidates
+        .iter()
+        .map(|c| {
+            tiles_after_discard(ctx.state, c.tile)
+                .filter(|_| Some(c.shanten) == nearest)
+                .map_or(0.0, |hand| lookahead.points(hand) / 1000.0 * weight)
+        })
+        .collect();
+    // As in `discard_adjustment`, the group has a say only with a bonus.
+    if bonuses.iter().any(|&bonus| bonus > 0.0) && ctx.config.applies(HeuristicGroup::PointsAhead) {
+        bonuses
+    } else {
+        none
+    }
 }
 
 /// #173/#174/#176: when defending, safety dominates (full fold).
@@ -2560,7 +2628,7 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
 
     let estimates: Vec<Option<RonEstimate>> = waits
         .iter()
-        .map(|&w| estimate_ron(ctx.state, &remaining, &melds, w, false))
+        .map(|&w| estimate_ron(ctx.state, &remaining, &melds, w, RiichiTiming::Never))
         .collect();
     let values: Vec<Option<u32>> = estimates
         .iter()
@@ -2731,7 +2799,7 @@ fn mangan_with_riichi(
 ) -> bool {
     !waits.is_empty()
         && waits.iter().all(|&wait| {
-            estimate_ron(state, remaining, melds, wait, true)
+            estimate_ron(state, remaining, melds, wait, RiichiTiming::Now)
                 .is_some_and(|ron| ron_base_points(state, &ron, ron.han) >= MANGAN_BASE_POINTS)
         })
 }
@@ -2836,15 +2904,15 @@ fn final_round_riichi(
             .then_some(RiichiJudgement::Damaten);
     };
     let stakes = state.riichi_sticks as i32 * 1000 + state.honba as i32 * 300;
-    let climbs = |riichi: bool| {
+    let climbs = |riichi: RiichiTiming| {
         waits.iter().all(|&wait| {
             estimate_ron_points(state, remaining, melds, wait, riichi)
                 .is_some_and(|points| points + stakes > gap)
         })
     };
-    if climbs(false) {
+    if climbs(RiichiTiming::Never) {
         Some(RiichiJudgement::Damaten)
-    } else if climbs(true) {
+    } else if climbs(RiichiTiming::Now) {
         Some(RiichiJudgement::Declare)
     } else {
         None
@@ -2879,11 +2947,11 @@ pub(crate) fn estimate_ron_han(
     melds: &[Meld],
     wait: TileType,
 ) -> Option<u32> {
-    estimate_ron(state, remaining, melds, wait, false).map(|ron| ron.han)
+    estimate_ron(state, remaining, melds, wait, RiichiTiming::Never).map(|ron| ron.han)
 }
 
 /// Estimated points of a hypothetical ron win, with or without a riichi
-/// declared now (see [`estimate_ron`]); `None` when the hand cannot ron
+/// (see [`RiichiTiming`]); `None` when the hand cannot ron
 /// (#428). Honba and riichi sticks are not included; ura dora and ippatsu
 /// are excluded.
 pub(crate) fn estimate_ron_points(
@@ -2891,7 +2959,7 @@ pub(crate) fn estimate_ron_points(
     remaining: &[Tile],
     melds: &[Meld],
     wait: TileType,
-    riichi: bool,
+    riichi: RiichiTiming,
 ) -> Option<i32> {
     let ron = estimate_ron(state, remaining, melds, wait, riichi)?;
     if let Some(points) = ron.yakuman_ron {
@@ -2922,14 +2990,24 @@ struct RonEstimate {
     yakuman_ron: Option<u32>,
 }
 
-/// A hypothetical ron on `wait`. With `riichi`, the riichi is declared
-/// now, so on our first uninterrupted turn it is a double riichi (#453).
+/// When a hypothetical win declared its riichi.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RiichiTiming {
+    Never,
+    /// With this discard: on our first uninterrupted turn, a double riichi
+    /// (#453).
+    Now,
+    /// With a later discard, so never a double riichi.
+    Later,
+}
+
+/// A hypothetical ron on `wait`.
 fn estimate_ron(
     state: &CpuGameState,
     remaining: &[Tile],
     melds: &[Meld],
     wait: TileType,
-    riichi: bool,
+    riichi: RiichiTiming,
 ) -> Option<RonEstimate> {
     let win_tile = Tile::new(wait);
     let hand = Hand::new_with_melds(remaining.to_vec(), melds.to_vec(), Some(win_tile));
@@ -2940,8 +3018,8 @@ fn estimate_ron(
 
     let mut status = Status::new();
     status.is_self_drawn = false;
-    status.has_claimed_riichi = riichi;
-    status.is_double_riichi = riichi && state.riichi_would_be_double();
+    status.has_claimed_riichi = riichi != RiichiTiming::Never;
+    status.is_double_riichi = riichi == RiichiTiming::Now && state.riichi_would_be_double();
     status.seat_wind = state.my_seat_wind;
     status.round_wind = state.round_wind;
     status.has_claimed_open = melds.iter().any(|m| m.from != MeldFrom::Myself);
