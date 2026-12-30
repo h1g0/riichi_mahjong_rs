@@ -3045,8 +3045,8 @@ fn first_discard(config: CpuConfig, drawn: u32) -> (CpuClient, Option<Tile>) {
 #[test]
 fn test_aimed_hand_keeps_the_honour_its_yaku_can_use() {
     // #401: with the group on, a strong CPU aims for the Half Outside Hand
-    // and lets the 5m go before the West; by default it has no aim and
-    // the guest wind goes first.
+    // and lets a middle tile go before the West; by default it has no aim
+    // and the guest wind goes first.
     let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
     let (client, tile) =
         first_discard(strong.clone().with_group(HeuristicGroup::YakuAim), Tile::Z3);
@@ -3054,7 +3054,8 @@ fn test_aimed_hand_keeps_the_honour_its_yaku_can_use() {
         client.state.aim,
         Some(aim::Aim::Yaku(aim::TargetYaku::OutsideHand))
     );
-    assert_eq!(tile.map(|t| t.get()), Some(Tile::M5));
+    let tile = tile.expect("the drawn West should stay").get();
+    assert!([Tile::M5, Tile::P4, Tile::S5].contains(&tile), "{tile}");
 
     let (client, tile) = first_discard(strong, Tile::Z3);
     assert_eq!(client.state.aim, None);

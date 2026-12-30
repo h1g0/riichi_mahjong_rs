@@ -139,6 +139,57 @@ pub(crate) fn count_acceptance_by(
     total
 }
 
+/// Adds up, over the remaining tiles that would advance the 13-tile hand,
+/// the acceptance after drawing that tile and discarding for the widest hand.
+///
+/// [`count_acceptance`] looks one draw ahead and this looks two: it tells a
+/// hand whose draws lead to good shapes from one as wide now whose draws do
+/// not. One step from tenpai, the second acceptance is the winning tiles.
+///
+/// `shanten_of` measures the shanten, and `current_shanten` must come from it
+/// too, as for [`count_acceptance_by`].
+pub(crate) fn count_second_acceptance_by(
+    hand_tiles: &[Tile],
+    melds: &[Meld],
+    visible_counts: &[u8; 34],
+    current_shanten: ShantenNumber,
+    shanten_of: impl Fn(&Hand) -> ShantenNumber,
+) -> u32 {
+    let shanten_with =
+        |tiles: &[Tile]| shanten_of(&Hand::new_with_melds(tiles.to_vec(), melds.to_vec(), None));
+    let mut visible = *visible_counts;
+    let mut total = 0;
+    for tile_type in 0..34u32 {
+        let remaining = 4u8.saturating_sub(visible_counts[tile_type as usize]);
+        if remaining == 0 {
+            continue;
+        }
+        let mut drawn = hand_tiles.to_vec();
+        drawn.push(Tile::new(tile_type));
+        let advanced = shanten_with(&drawn);
+        if advanced >= current_shanten {
+            continue;
+        }
+        visible[tile_type as usize] += 1;
+        let mut tried = [false; 34];
+        let mut widest = 0;
+        for index in 0..drawn.len() {
+            if std::mem::replace(&mut tried[drawn[index].get() as usize], true) {
+                continue;
+            }
+            let mut left = drawn.clone();
+            left.swap_remove(index);
+            if shanten_with(&left) == advanced {
+                let next = count_acceptance_by(&left, melds, &visible, advanced, &shanten_of);
+                widest = widest.max(next);
+            }
+        }
+        visible[tile_type as usize] -= 1;
+        total += u32::from(remaining) * widest;
+    }
+    total
+}
+
 /// Rough estimate of the hand's value.
 ///
 /// `hand_tiles` is the concealed part; `melds` count too, quads as four
@@ -535,6 +586,26 @@ mod tests {
         assert_eq!(five_candidates.len(), 2);
         assert!(five_candidates.iter().any(|c| c.tile.is_red_dora()));
         assert!(five_candidates.iter().any(|c| !c.tile.is_red_dora()));
+    }
+
+    /// The second acceptance of a hand, with only its own tiles visible.
+    fn second_acceptance(hand: &str) -> u32 {
+        let hand = Hand::from(hand);
+        let mut visible = [0; 34];
+        for tile in hand.tiles() {
+            visible[tile.get() as usize] += 1;
+        }
+        let shanten = calc_shanten_number(&hand);
+        count_second_acceptance_by(hand.tiles(), &[], &visible, shanten, calc_shanten_number)
+    }
+
+    #[test]
+    fn test_second_acceptance_tells_two_sided_waits_from_closed_ones() {
+        // One step from tenpai: 1p or 4p leaves the wait on 5s and 8s, and
+        // the other way round, eight tiles each time.
+        assert_eq!(second_acceptance("123456m23p67s99s1z"), 8 * 8 + 8 * 8);
+        // With 24p, only 3p completes the shape, first or last.
+        assert_eq!(second_acceptance("123456m24p67s99s1z"), 4 * 8 + 8 * 4);
     }
 
     #[test]

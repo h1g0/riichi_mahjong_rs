@@ -1088,7 +1088,8 @@ fn test_composite_standard_is_off_by_default() {
 
     // 12244m 7789p 336s South, drawing Green: seven pairs is one step
     // closer than the standard form. Draws are left: with none, the last
-    // discard's safety outweighs the shanten.
+    // discard's safety outweighs the shanten. The second acceptance, off
+    // here, favours the closer seven pairs with either setting.
     let mut hand = drawn_hand(
         &[
             Tile::M2,
@@ -1118,8 +1119,10 @@ fn test_composite_standard_is_off_by_default() {
             .find(|c| c.tile.get() == tile.get())
             .map(|c| (c.tile.get(), c.shanten.as_i32()))
     };
+    let alone = |config: CpuConfig| best(&config.without_group(HeuristicGroup::SecondAcceptance));
     assert_eq!(best(&default), Some((Tile::Z6, 2)));
-    assert_eq!(best(&on), Some((Tile::M2, 3)));
+    assert_eq!(alone(default), Some((Tile::Z6, 2)));
+    assert_eq!(alone(on), Some((Tile::M2, 3)));
 }
 
 #[test]
@@ -5179,7 +5182,9 @@ fn closed_shape_or_wide_hand() -> CpuGameState {
 fn test_near_tenpai_the_wider_discard_beats_a_shape_preference() {
     let mut state = closed_shape_or_wide_hand();
     state.dora_indicators = vec![Tile::new(Tile::P2)];
-    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    // The second acceptance prefers the same discard here.
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .without_group(HeuristicGroup::SecondAcceptance);
     let discard = |config: &CpuConfig| {
         let candidates = crate::cpu::evaluator::evaluate_discards(&state, config);
         crate::cpu::evaluator::select_best_discard(&candidates, config, true, &state)
@@ -5304,4 +5309,149 @@ fn test_near_tenpai_acceptance_cuts_off_by_the_routes_shanten() {
         }
     }
     assert!(farther > 0);
+}
+
+#[test]
+fn test_second_acceptance_picks_the_wider_next_hand_between_equal_discards() {
+    // Discarding 7m or 3p from 1234579m 35789p 56s leaves 46 draws each,
+    // two steps from tenpai, but those after 3p leave the wider hands. The
+    // order of the hand used to decide.
+    let mut state = riichi_state(
+        &[
+            Tile::M1,
+            Tile::M2,
+            Tile::M3,
+            Tile::M4,
+            Tile::M5,
+            Tile::M7,
+            Tile::M9,
+            Tile::P3,
+            Tile::P5,
+            Tile::P7,
+            Tile::P8,
+            Tile::P9,
+            Tile::S5,
+        ],
+        Tile::S6,
+    );
+    state.dora_indicators = vec![Tile::new(Tile::Z3)];
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let candidates = evaluate_discards(&state, &config);
+    let find = |tile: u32| {
+        candidates
+            .iter()
+            .find(|c| c.tile.get() == tile)
+            .expect("a candidate")
+    };
+    let (seven, three) = (find(Tile::M7), find(Tile::P3));
+    assert_eq!(seven.acceptance_count, three.acceptance_count);
+    let ctx = attack_ctx(&state, &config);
+    assert!(second_acceptance_bonus(&ctx, three) > second_acceptance_bonus(&ctx, seven));
+
+    let discard = |config: &CpuConfig| {
+        crate::cpu::evaluator::select_best_discard(&candidates, config, true, &state)
+            .map(|t| t.get())
+    };
+    assert_eq!(discard(&config), Some(Tile::P3));
+    let without = config
+        .clone()
+        .without_group(HeuristicGroup::SecondAcceptance);
+    assert_eq!(discard(&without), Some(Tile::M7));
+}
+
+#[test]
+fn test_second_acceptance_is_for_attacking_discards_near_tenpai_that_keep_the_shanten() {
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let two_steps = closed_shape_or_wide_hand();
+    // 147m 258p 369s 1234z +5z: far from anything.
+    let far = riichi_state(
+        &[
+            Tile::M1,
+            Tile::M4,
+            Tile::M7,
+            Tile::P2,
+            Tile::P5,
+            Tile::P8,
+            Tile::S3,
+            Tile::S6,
+            Tile::S9,
+            Tile::Z1,
+            Tile::Z2,
+            Tile::Z3,
+            Tile::Z4,
+        ],
+        Tile::Z5,
+    );
+    // 123m 456m 23p 67s 99s 1z +1p: tenpai without East.
+    let tenpai = riichi_state(
+        &[
+            Tile::M1,
+            Tile::M2,
+            Tile::M3,
+            Tile::M4,
+            Tile::M5,
+            Tile::M6,
+            Tile::P2,
+            Tile::P3,
+            Tile::S6,
+            Tile::S7,
+            Tile::S9,
+            Tile::S9,
+            Tile::Z1,
+        ],
+        Tile::P1,
+    );
+    for (state, nearest) in [(&two_steps, 2), (&far, 6), (&tenpai, 0)] {
+        let candidates = evaluate_discards(state, &config);
+        let shanten = candidates.iter().map(|c| c.shanten.as_i32()).min();
+        assert_eq!(shanten, Some(nearest));
+        for candidate in &candidates {
+            let ctx = attack_ctx(state, &config);
+            let bonus = second_acceptance_bonus(&ctx, candidate);
+            let expected = nearest == 2 && candidate.shanten.as_i32() == 2;
+            assert_eq!(bonus > 0.0, expected, "{}", candidate.tile);
+            // While defending, safety alone decides.
+            let folding = DiscardContext {
+                attacking: false,
+                ..ctx
+            };
+            assert_eq!(second_acceptance_bonus(&folding, candidate), 0.0);
+        }
+    }
+}
+
+#[test]
+fn test_second_acceptance_counts_along_the_route() {
+    // As for the first acceptance (PR #465 review): 1199m 1199p 23467s East
+    // keeps to seven pairs, where East and 3s leave the same hands. Each of
+    // the five single tiles has three left, and then three singles remain.
+    let mut state = riichi_state(
+        &[
+            Tile::M1,
+            Tile::M1,
+            Tile::M9,
+            Tile::M9,
+            Tile::P1,
+            Tile::P1,
+            Tile::P9,
+            Tile::P9,
+            Tile::S2,
+            Tile::S3,
+            Tile::S4,
+            Tile::S6,
+            Tile::S7,
+        ],
+        Tile::Z1,
+    );
+    state.dora_indicators = vec![Tile::new(Tile::Z4)];
+    state.remaining_tiles = 69;
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .with_group(HeuristicGroup::RouteAcceptance);
+    let ctx = attack_ctx(&state, &config);
+    let expected = f64::from(5 * 3 * (3 * 3)) * TWO_STEP_SECOND_ACCEPTANCE_WEIGHT;
+    for candidate in evaluate_discards(&state, &config) {
+        if [Tile::Z1, Tile::S3].contains(&candidate.tile.get()) {
+            assert_eq!(second_acceptance_bonus(&ctx, &candidate), expected);
+        }
+    }
 }
