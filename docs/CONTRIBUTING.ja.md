@@ -306,6 +306,15 @@ python scripts/score_decisions.py --libriichi path/to/dir --model model.onnx --v
 2 つのモデルで符号が一致するかを見て、既定を変える前に `heuristic_ablation` で
 確かめてください。
 
+どのグループにもない弱点を探すには、すべての判断を書き出し、
+`scripts/find_weaknesses.py` で Mortal 自身の選択と比べます。失った評価値を場面ごとに
+合計し、大きい順に並べます。`--details` を付けると、個々の判断を手牌つきで書き出します。
+
+```sh
+cargo run -p mahjong-mjai --release --example decision_export -- 12 51 4 --hanchan --all > decisions.jsonl
+python scripts/find_weaknesses.py --libriichi path/to/dir --model model.onnx --version 4 --details losses.tsv decisions.jsonl
+```
+
 ## コミット前に
 
 実装中は、まず対象クレートや回帰テストに絞って実行します。変更の完了報告や

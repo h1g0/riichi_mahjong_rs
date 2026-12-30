@@ -23,6 +23,10 @@
 //! decision just before it. `cpu` is what was played and `alternative` what
 //! the variant would have played. Both are lists because mjai splits a riichi
 //! into `reach` and `dahai`; every other action is one event.
+//!
+//! Without variants, the lines cover every decision the CPUs made instead, and
+//! have neither `variant` nor `alternative`. `scripts/find_weaknesses.py` reads
+//! those.
 
 use serde::Serialize;
 
@@ -80,19 +84,22 @@ impl Variant {
     }
 }
 
-/// A changed decision, as written between the events.
+/// A decision, as written between the events.
 #[derive(Serialize)]
 struct DecisionLine<'a> {
     #[serde(rename = "type")]
     kind: &'static str,
     game: usize,
-    variant: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    variant: Option<&'a str>,
     cpu: Vec<MjaiEvent>,
-    alternative: Vec<MjaiEvent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alternative: Option<Vec<MjaiEvent>>,
 }
 
 /// Plays one game of four `cpu`s and returns every hand in which one of
-/// `variants` would have decided differently, in the module's format.
+/// `variants` would have decided differently, in the module's format. With no
+/// `variants`, writes every decision instead.
 ///
 /// `game` only labels the output; the walls come from `seed`.
 pub fn export_game(
@@ -139,7 +146,7 @@ struct SeatStream {
     decoder: MjaiDecoder,
     /// The hand so far.
     lines: String,
-    /// Length of `lines` up to the last changed decision; 0 without one.
+    /// Length of `lines` up to the last decision written; 0 without one.
     keep: usize,
     /// The answers to the last draw, until the next event shows that no
     /// nine-terminals prompt adds to them.
@@ -281,6 +288,17 @@ impl SeatStream {
         let Some(action) = action else {
             return Ok(());
         };
+        if variants.is_empty() {
+            let line = DecisionLine {
+                kind: "decision",
+                game,
+                variant: None,
+                cpu: self.declare(action),
+                alternative: None,
+            };
+            push_line(&mut self.lines, &line)?;
+            self.keep = self.lines.len();
+        }
         for (variant, alternative) in variants.iter().zip(alternatives) {
             let Some(alternative) = alternative.as_ref().filter(|other| *other != action) else {
                 continue;
@@ -288,9 +306,9 @@ impl SeatStream {
             let line = DecisionLine {
                 kind: "decision",
                 game,
-                variant: &variant.name,
+                variant: Some(&variant.name),
                 cpu: self.declare(action),
-                alternative: self.declare(alternative),
+                alternative: Some(self.declare(alternative)),
             };
             push_line(&mut self.lines, &line)?;
             self.keep = self.lines.len();

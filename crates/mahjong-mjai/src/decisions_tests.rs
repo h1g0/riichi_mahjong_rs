@@ -163,6 +163,37 @@ fn a_nine_terminals_prompt_belongs_to_the_draw_before_it() {
 }
 
 #[test]
+fn without_variants_every_decision_is_written_once() {
+    let out =
+        export_game(&cpu(), &[], &GameSettings::default(), 7, 1).expect("the game should finish");
+    let lines: Vec<Value> = out
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("every line is JSON"))
+        .collect();
+    let decisions = answered(&lines);
+    let mut own_discards = 0;
+    for (decision, event, seat) in &decisions {
+        assert!(decision.get("variant").is_none());
+        assert!(decision.get("alternative").is_none());
+        assert!(!decision["cpu"].as_array().expect("a list").is_empty());
+        own_discards += usize::from(&event["actor"] == *seat);
+    }
+    assert!(own_discards > 0 && own_discards < decisions.len());
+
+    // Every own draw is answered: no decision is left out.
+    let mut seat = &Value::Null;
+    for (index, line) in lines.iter().enumerate() {
+        if line["type"] == "start_game" {
+            seat = &line["id"];
+        } else if line["type"] == "tsumo" && &line["actor"] == seat {
+            assert_eq!(lines[index + 1]["type"], "decision");
+            let next = lines.get(index + 2);
+            assert!(next.is_none_or(|line| line["type"] != "decision"));
+        }
+    }
+}
+
+#[test]
 fn the_export_is_the_same_for_the_same_seed() {
     assert_eq!(export(), *EXPORT);
 }
