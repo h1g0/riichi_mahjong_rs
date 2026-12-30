@@ -3046,8 +3046,10 @@ fn first_discard(config: CpuConfig, drawn: u32) -> (CpuClient, Option<Tile>) {
 fn test_aimed_hand_keeps_the_honour_its_yaku_can_use() {
     // #401: with the group on, a strong CPU aims for the Half Outside Hand
     // and lets the 5m go before the West; by default it has no aim and
-    // the guest wind goes first.
-    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    // the guest wind goes first. Acceptance near tenpai would settle the
+    // discard before the aim does, so it is off here.
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .without_group(HeuristicGroup::NearTenpaiAcceptance);
     let (client, tile) =
         first_discard(strong.clone().with_group(HeuristicGroup::YakuAim), Tile::Z3);
     assert_eq!(

@@ -155,6 +155,9 @@ heuristic_groups! {
     /// Final-round gaps, being far behind, the dealer seat and the stakes on
     /// the table (#187, #189-#191).
     ScoreSituation,
+    /// Two steps from tenpai or closer, weigh the tiles a discard can draw
+    /// over the shape and pair preferences.
+    NearTenpaiAcceptance,
     // The groups below are off by default; see `OFF_BY_DEFAULT`.
     /// Keep one safe tile until tenpai, for the first discard after a
     /// riichi (#400). Off by default.
@@ -377,6 +380,13 @@ pub const DISCARD_HEURISTICS: &[DiscardHeuristic] = &[
         min_level: CpuLevel::Normal,
         group: HeuristicGroup::RouteAcceptance,
         apply: route_acceptance_bonus,
+    },
+    // Near tenpai, acceptance outweighs the shape preferences (normal+).
+    DiscardHeuristic {
+        name: "near-tenpai-acceptance",
+        min_level: CpuLevel::Normal,
+        group: HeuristicGroup::NearTenpaiAcceptance,
+        apply: near_tenpai_acceptance_bonus,
     },
     // #186: never discard dangerously on the final discard (normal+).
     DiscardHeuristic {
@@ -610,6 +620,26 @@ fn dora_acceptance_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
         })
         .sum();
     f64::from(live) * DORA_ACCEPTANCE_WEIGHT * ctx.config.params.speed_weight
+}
+
+/// Farthest shanten after the discard at which the bonus below applies.
+const NEAR_TENPAI_SHANTEN: i32 = 2;
+
+/// Added to the personality's `speed_weight` for each acceptance tile.
+const NEAR_TENPAI_ACCEPTANCE_WEIGHT: f64 = 1.0;
+
+/// Near tenpai, acceptance counts for more than `speed_weight` alone gives
+/// it: at 0.5, the +3 for a closed or edge shape is worth six tiles, and the
+/// CPU broke such shapes for a clearly narrower hand.
+///
+/// Only up to two steps from tenpai. Farther out a hand accepts so many
+/// tiles that the same weight would outbid a whole shanten step and move
+/// the hand backward. No adjustment while defending, where safety must win.
+fn near_tenpai_acceptance_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
+    if !ctx.attacking || c.shanten.as_i32() > NEAR_TENPAI_SHANTEN {
+        return 0.0;
+    }
+    f64::from(c.acceptance_count) * NEAR_TENPAI_ACCEPTANCE_WEIGHT
 }
 
 /// #173/#174/#176: when defending, safety dominates (full fold).
