@@ -1087,8 +1087,9 @@ fn test_composite_standard_is_off_by_default() {
     assert!(route_penalties(&hand, &on).iter().any(|&p| p < 0.0));
 
     // 12244m 7789p 336s South, drawing Green: seven pairs is one step
-    // closer than the standard form.
-    let hand = drawn_hand(
+    // closer than the standard form. Draws are left: with none, the last
+    // discard's safety outweighs the shanten.
+    let mut hand = drawn_hand(
         &[
             Tile::M2,
             Tile::M2,
@@ -1106,18 +1107,19 @@ fn test_composite_standard_is_off_by_default() {
         ],
         Tile::Z6,
     );
-    let shanten_after_best = |config: &CpuConfig| {
+    hand.remaining_tiles = 69;
+    hand.dora_indicators = vec![Tile::new(Tile::Z1)];
+    let best = |config: &CpuConfig| {
         let candidates = evaluate_discards(&hand, config);
-        let best = crate::cpu::evaluator::select_best_discard(&candidates, config, true, &hand)
+        let tile = crate::cpu::evaluator::select_best_discard(&candidates, config, true, &hand)
             .expect("a discard");
-        let nearest = candidates.iter().map(|c| c.shanten.as_i32()).min();
-        let after = candidates.iter().find(|c| c.tile.get() == best.get());
-        (after.map(|c| c.shanten.as_i32()), nearest)
+        candidates
+            .iter()
+            .find(|c| c.tile.get() == tile.get())
+            .map(|c| (c.tile.get(), c.shanten.as_i32()))
     };
-    let (after, nearest) = shanten_after_best(&default);
-    assert_eq!(after, nearest);
-    let (after, nearest) = shanten_after_best(&on);
-    assert!(after > nearest, "{after:?} {nearest:?}");
+    assert_eq!(best(&default), Some((Tile::Z6, 2)));
+    assert_eq!(best(&on), Some((Tile::M2, 3)));
 }
 
 #[test]
