@@ -5166,3 +5166,88 @@ fn test_near_tenpai_acceptance_stops_at_two_steps_and_while_folding() {
         assert_eq!(bonus(candidate, true), 0.0);
     }
 }
+
+#[test]
+fn test_near_tenpai_acceptance_counts_along_the_route() {
+    // PR #465 review: 1199m 1199p 23467s East keeps to seven pairs. With
+    // RouteAcceptance on, East (dora) and 3s leave the same draws along that
+    // route, so the bonus must not add the standard form's draws back.
+    let mut state = riichi_state(
+        &[
+            Tile::M1,
+            Tile::M1,
+            Tile::M9,
+            Tile::M9,
+            Tile::P1,
+            Tile::P1,
+            Tile::P9,
+            Tile::P9,
+            Tile::S2,
+            Tile::S3,
+            Tile::S4,
+            Tile::S6,
+            Tile::S7,
+        ],
+        Tile::Z1,
+    );
+    state.dora_indicators = vec![Tile::new(Tile::Z4)];
+    state.remaining_tiles = 69;
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .with_group(HeuristicGroup::RouteAcceptance);
+    let ctx = attack_ctx(&state, &config);
+    let candidates = evaluate_discards(&state, &config);
+    let find = |tile: u32| {
+        candidates
+            .iter()
+            .find(|c| c.tile.get() == tile)
+            .expect("a candidate")
+    };
+    let (east, three) = (find(Tile::Z1), find(Tile::S3));
+    assert_ne!(east.acceptance_count, three.acceptance_count);
+    let expected = 15.0 * NEAR_TENPAI_ACCEPTANCE_WEIGHT;
+    assert_eq!(near_tenpai_acceptance_bonus(&ctx, east), expected);
+    assert_eq!(near_tenpai_acceptance_bonus(&ctx, three), expected);
+    let discard = crate::cpu::evaluator::select_best_discard(&candidates, &config, true, &state);
+    assert_eq!(discard.map(|t| t.get()), Some(Tile::S3));
+}
+
+#[test]
+fn test_near_tenpai_acceptance_cuts_off_by_the_routes_shanten() {
+    // PR #465 review: where the route is farther than the nearest form, its
+    // own shanten decides whether the hand is near tenpai.
+    // Eleven kinds of terminals and honours, but every red dragon is gone:
+    // Thirteen Orphans is 2-shanten and given up (#161).
+    let mut state = riichi_state(
+        &[
+            Tile::M1,
+            Tile::M9,
+            Tile::P1,
+            Tile::P9,
+            Tile::S1,
+            Tile::S9,
+            Tile::Z1,
+            Tile::Z2,
+            Tile::Z3,
+            Tile::Z4,
+            Tile::Z5,
+            Tile::M5,
+            Tile::P5,
+        ],
+        Tile::S5,
+    );
+    state.all_discards[1] = tiles(&[Tile::Z7; 4]);
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .with_group(HeuristicGroup::RouteAcceptance);
+    let ctx = attack_ctx(&state, &config);
+    let mut farther = 0;
+    for candidate in evaluate_discards(&state, &config) {
+        let remaining = tiles_after_discard(&state, candidate.tile).expect("a tile in the hand");
+        let route = shanten_along(&Hand::new(remaining, None), None);
+        if candidate.shanten.as_i32() <= NEAR_TENPAI_SHANTEN && route.as_i32() > NEAR_TENPAI_SHANTEN
+        {
+            farther += 1;
+            assert_eq!(near_tenpai_acceptance_bonus(&ctx, &candidate), 0.0);
+        }
+    }
+    assert!(farther > 0);
+}
