@@ -626,11 +626,15 @@ fn dora_acceptance_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
 const NEAR_TENPAI_SHANTEN: i32 = 2;
 
 /// Added to the personality's `speed_weight` for each acceptance tile.
-const NEAR_TENPAI_ACCEPTANCE_WEIGHT: f64 = 1.0;
+///
+/// In East-South games (1,000 duplicate pairs on each of two seeds) 0.5
+/// placed 0.065 ± 0.017 better and scored 653 ± 214 points a game more than
+/// no bonus; 1.0 gained 0.034 ± 0.017 and 333 ± 214.
+const NEAR_TENPAI_ACCEPTANCE_WEIGHT: f64 = 0.5;
 
 /// Near tenpai, acceptance counts for more than `speed_weight` alone gives
-/// it: at 0.5, the +3 for a closed or edge shape is worth six tiles, and the
-/// CPU broke such shapes for a clearly narrower hand.
+/// it: at Balanced's 0.5, the +3 for a closed or edge shape is worth six
+/// tiles, and the CPU broke such shapes for a clearly narrower hand.
 ///
 /// Only up to two steps from tenpai. Farther out a hand accepts so many
 /// tiles that the same weight would outbid a whole shanten step and move

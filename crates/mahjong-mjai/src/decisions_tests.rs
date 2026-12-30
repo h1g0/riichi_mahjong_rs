@@ -15,9 +15,10 @@ fn cpu() -> CpuConfig {
 /// Groups about discards, calls and riichi, so that every prompt comes up.
 const GROUPS: [&str; 4] = ["RouteLock", "YakuhaiPon", "NoYakuCall", "GoodShapeRiichi"];
 
-/// A game with every situation the tests below look for. Pick another when a
-/// change to the CPU's play makes one go missing.
-const SEED: u64 = 4;
+/// A game with plenty of what the tests below look for: eleven changed
+/// decisions, seven of them calls. Pick another when a change to the CPU's
+/// play makes one go missing.
+const SEED: u64 = 18;
 
 fn export() -> String {
     let variants = GROUPS.map(|name| Variant::parse(&cpu(), name).expect("a known group"));
