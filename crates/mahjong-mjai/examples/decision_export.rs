@@ -12,6 +12,9 @@
 //! `mahjong_mjai::decisions` for the format). `on=<group>` compares with a
 //! copy that has a group switched on, for those that are off by default.
 //!
+//! `--all` in place of the groups writes every decision the CPUs made, for
+//! `scripts/find_weaknesses.py`.
+//!
 //! Games are East-only; `--hanchan` plays East-South games. The output is the
 //! same for the same arguments, whatever the number of threads.
 //! `scripts/score_decisions.py` scores it.
@@ -26,7 +29,8 @@ use mahjong_server::cpu::client::{CpuConfig, CpuLevel, CpuPersonality};
 use mahjong_server::table::{GameLength, GameSettings};
 
 const USAGE: &str = "usage: decision_export <games> <seed> <threads> [--hanchan] <groups>...\n\
-groups: HeuristicGroup names, or on=<HeuristicGroup> for one that is off";
+groups: HeuristicGroup names, or on=<HeuristicGroup> for one that is off;\n\
+--all in their place writes every decision";
 
 fn main() -> ExitCode {
     match run() {
@@ -55,6 +59,10 @@ fn run() -> Result<(), String> {
     }
 
     let cpu = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    // No variants means every decision.
+    if names == ["--all"] {
+        names = &[];
+    }
     let variants = names
         .iter()
         .map(|name| Variant::parse(&cpu, name).map_err(|error| format!("{error}\n{USAGE}")))

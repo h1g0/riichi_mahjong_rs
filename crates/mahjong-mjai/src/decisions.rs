@@ -23,11 +23,20 @@
 //! decision just before it. `cpu` is what was played and `alternative` what
 //! the variant would have played. Both are lists because mjai splits a riichi
 //! into `reach` and `dahai`; every other action is one event.
+//!
+//! Without variants, the lines cover every decision the CPUs made instead, and
+//! have neither `variant` nor `alternative`. They add the `turn` (one more than
+//! the seat's own discards) and the `shanten` of the hand, any drawn tile
+//! included, with -1 for a complete hand. `scripts/find_weaknesses.py` reads
+//! those.
 
 use serde::Serialize;
 
+use mahjong_core::hand::Hand;
+use mahjong_core::hand_info::hand_analyzer::calc_shanten_number;
 use mahjong_server::cpu::client::CpuConfig;
 use mahjong_server::cpu::heuristics::HeuristicGroup;
+use mahjong_server::cpu::state::CpuGameState;
 use mahjong_server::protocol::{ClientAction, ServerEvent};
 use mahjong_server::simulation::{ComparedEvent, SimulationConfig, compare_decisions};
 use mahjong_server::table::GameSettings;
@@ -80,19 +89,26 @@ impl Variant {
     }
 }
 
-/// A changed decision, as written between the events.
+/// A decision, as written between the events.
 #[derive(Serialize)]
 struct DecisionLine<'a> {
     #[serde(rename = "type")]
     kind: &'static str,
     game: usize,
-    variant: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    variant: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    turn: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shanten: Option<i32>,
     cpu: Vec<MjaiEvent>,
-    alternative: Vec<MjaiEvent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alternative: Option<Vec<MjaiEvent>>,
 }
 
 /// Plays one game of four `cpu`s and returns every hand in which one of
-/// `variants` would have decided differently, in the module's format.
+/// `variants` would have decided differently, in the module's format. With no
+/// `variants`, writes every decision instead.
 ///
 /// `game` only labels the output; the walls come from `seed`.
 pub fn export_game(
@@ -137,9 +153,11 @@ struct SeatStream {
     encoder: MjaiEncoder,
     /// Follows the encoded stream, to render the CPU's actions as mjai.
     decoder: MjaiDecoder,
+    /// What the seat knows, as its CPU keeps it.
+    state: CpuGameState,
     /// The hand so far.
     lines: String,
-    /// Length of `lines` up to the last changed decision; 0 without one.
+    /// Length of `lines` up to the last decision written; 0 without one.
     keep: usize,
     /// The answers to the last draw, until the next event shows that no
     /// nine-terminals prompt adds to them.
@@ -195,6 +213,7 @@ impl SeatStream {
             actor,
             encoder: MjaiEncoder::new(player_names()),
             decoder: MjaiDecoder::with_settings(actor, settings.rules.clone()),
+            state: CpuGameState::new(),
             lines: String::new(),
             keep: 0,
             draw: None,
@@ -225,6 +244,7 @@ impl SeatStream {
                 _ => self.settle_draw(variants, game)?,
             }
         }
+        self.state.update(compared.event);
         if matches!(compared.event, ServerEvent::GameStarted { .. }) {
             self.flush(out);
             let start = MjaiEvent::StartGame {
@@ -281,6 +301,19 @@ impl SeatStream {
         let Some(action) = action else {
             return Ok(());
         };
+        if variants.is_empty() {
+            let line = DecisionLine {
+                kind: "decision",
+                game,
+                variant: None,
+                turn: Some(self.state.turn()),
+                shanten: Some(self.shanten()),
+                cpu: self.declare(action),
+                alternative: None,
+            };
+            push_line(&mut self.lines, &line)?;
+            self.keep = self.lines.len();
+        }
         for (variant, alternative) in variants.iter().zip(alternatives) {
             let Some(alternative) = alternative.as_ref().filter(|other| *other != action) else {
                 continue;
@@ -288,14 +321,24 @@ impl SeatStream {
             let line = DecisionLine {
                 kind: "decision",
                 game,
-                variant: &variant.name,
+                variant: Some(&variant.name),
+                turn: None,
+                shanten: None,
                 cpu: self.declare(action),
-                alternative: self.declare(alternative),
+                alternative: Some(self.declare(alternative)),
             };
             push_line(&mut self.lines, &line)?;
             self.keep = self.lines.len();
         }
         Ok(())
+    }
+
+    /// The shanten of the hand the seat decides with, any drawn tile included.
+    fn shanten(&self) -> i32 {
+        let mut tiles = self.state.my_hand.clone();
+        tiles.extend(self.state.my_drawn);
+        let hand = Hand::new_with_melds(tiles, self.state.my_melds_for_analysis(), None);
+        calc_shanten_number(&hand).as_i32()
     }
 
     /// The mjai events that declare `action`, in order.

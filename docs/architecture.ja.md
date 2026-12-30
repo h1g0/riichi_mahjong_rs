@@ -52,7 +52,7 @@ client   net-server  mjai
 | `assets/web/` | ブラウザクライアント用の HTML と favicon のソース。 |
 | `crates/mahjong-client/js/` | WASM ビルド用の手書き JavaScript グルーコード。`ws.js`（WebSocket）、`storage.js`（設定の保存）、`loading.js`。 |
 | `public/` | Web 向けの生成物。`scripts/vercel-build.sh` が生成するので、手で編集しないでください。 |
-| `scripts/` | Vercel のビルド・インストールスクリプトと、そこから呼ばれるアセット処理スクリプト。CPU の判断を Mortal のモデルで採点する `score_decisions.py`。 |
+| `scripts/` | Vercel のビルド・インストールスクリプトと、そこから呼ばれるアセット処理スクリプト。CPU の判断を Mortal のモデルで採点する `score_decisions.py` と `find_weaknesses.py`。 |
 | `docs/` | 本ドキュメント、用語集、日本語 README、画像。 |
 | `Dockerfile`, `fly.toml` | `mahjong-net-server` のコンテナと Fly.io の設定。 |
 | `vercel.json` | Web クライアントの Vercel ビルド設定。 |
@@ -268,7 +268,7 @@ CPU の打ち方を変えたいときは、ほぼ常に、他所に分岐を足�
   ログから 4 席を復元し、本エンジンと突き合わせて検証します。
 - [`decisions.rs`](../crates/mahjong-mjai/src/decisions.rs) — CPU の定石で変わる
   判断を、両方の打ち方を付けて書き出します。より強い mjai AI に採点させるための
-  ものです（`scripts/score_decisions.py`）。
+  ものです（`scripts/score_decisions.py`）。すべての判断も書き出せます（`scripts/find_weaknesses.py`）。
 
 天鳳・雀魂の牌譜取り込みはこのモジュールを通ります。サイト固有のパーサーを
 置かないのは意図的で、mjai への変換ツールは既にあるため、経路は

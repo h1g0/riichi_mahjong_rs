@@ -312,6 +312,16 @@ about what suits this CPU. Use hanchan, since Mortal models are usually trained
 on them; compare the sign between two models; and confirm the finding with
 `heuristic_ablation` before changing a default.
 
+To look for weaknesses that no group covers, export every decision and let
+`scripts/find_weaknesses.py` compare each with Mortal's own choice. It adds the
+lost value up by situation, the largest loss first, and `--details` lists the
+plays with their hands:
+
+```sh
+cargo run -p mahjong-mjai --release --example decision_export -- 12 51 4 --hanchan --all > decisions.jsonl
+python scripts/find_weaknesses.py --libriichi path/to/dir --model model.onnx --version 4 --details losses.tsv decisions.jsonl
+```
+
 ## Before you commit
 
 During implementation, run the relevant crate or regression tests first. Before

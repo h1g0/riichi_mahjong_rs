@@ -51,7 +51,7 @@ back to them:
 | `assets/web/` | Source HTML and favicon for the browser client. |
 | `crates/mahjong-client/js/` | Hand-written JavaScript glue for the WASM build: `ws.js` (WebSocket), `storage.js` (settings), `loading.js`. |
 | `public/` | Generated web output. Built by `scripts/vercel-build.sh`; never edit by hand. |
-| `scripts/` | Vercel build and install scripts, plus the asset helper scripts they call; `score_decisions.py`, which scores CPU decisions with a Mortal model. |
+| `scripts/` | Vercel build and install scripts, plus the asset helper scripts they call; `score_decisions.py` and `find_weaknesses.py`, which judge CPU decisions with a Mortal model. |
 | `docs/` | This guide, the glossary, the Japanese README, and images. |
 | `Dockerfile`, `fly.toml` | Container and Fly.io configuration for `mahjong-net-server`. |
 | `vercel.json` | Vercel build configuration for the web client. |
@@ -266,7 +266,7 @@ between mjai events and `ServerEvent` / `ClientAction`:
   an imported log rebuilt into all four seats and audited against this engine.
 - [`decisions.rs`](../crates/mahjong-mjai/src/decisions.rs) — the decisions a
   CPU heuristic changes, written out with both plays so that a stronger mjai AI
-  can judge them (`scripts/score_decisions.py`).
+  can judge them (`scripts/score_decisions.py`), or every decision (`scripts/find_weaknesses.py`).
 
 Importing a Tenhou or Mahjong Soul game goes through that last module. There is
 no site-specific parser here on purpose: converters into mjai already exist, so
