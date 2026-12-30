@@ -86,13 +86,10 @@ heuristic_groups! {
     /// Discard along the chosen route, seven pairs or standard (#154-#156).
     /// The rules of #154, #155 and #156 that choose the route also have a
     /// group each, which lifts that rule's choice between the standard
-    /// form and seven pairs, and nothing else (#460). #154's,
-    /// [`HeuristicGroup::FewPairsStandard`], is off by default.
+    /// form and seven pairs, and nothing else (#460). #154's and #155's,
+    /// [`HeuristicGroup::FewPairsStandard`] and
+    /// [`HeuristicGroup::CompositeStandard`], are off by default.
     RouteLock,
-    /// Under [`HeuristicGroup::RouteLock`], keep to the standard form with
-    /// four or more pairs when it is closer, or when most pairs extend
-    /// sideways (#155).
-    CompositeStandard,
     /// Under [`HeuristicGroup::RouteLock`], keep to seven pairs when most
     /// pairs are stiff (#156).
     StiffSevenPairs,
@@ -192,6 +189,10 @@ heuristic_groups! {
     /// Under [`HeuristicGroup::RouteLock`], keep to the standard form with
     /// fewer than four pairs (#154). Off by default (#460).
     FewPairsStandard,
+    /// Under [`HeuristicGroup::RouteLock`], keep to the standard form with
+    /// four or more pairs when it is closer, or when most pairs extend
+    /// sideways (#155). Off by default.
+    CompositeStandard,
     /// Count the tiles a discard can draw along the route that
     /// [`HeuristicGroup::RouteLock`] follows, not toward whichever form is
     /// nearest after that discard (#460). Off by default.
@@ -268,6 +269,12 @@ impl HeuristicGroup {
         // there was no clear difference (+0.002 ± 0.012, 97 ± 103 points
         // fewer with it).
         HeuristicGroup::FewPairsStandard,
+        // #155: 0.019 ± 0.013 worse in average placement, and 402 ± 152
+        // points a game fewer, than without it (2,000 East-South pairs,
+        // strong). Holding four pairs, it stepped back to the standard form
+        // from seven pairs one step closer. Before NearTenpaiAcceptance it
+        // had made no clear difference (#460).
+        HeuristicGroup::CompositeStandard,
         // #460: in East-South games, 0.011 ± 0.014 worse in average
         // placement, and 70 ± 173 points a game fewer, than without it
         // (1,000 pairs on each of two seeds). Together with

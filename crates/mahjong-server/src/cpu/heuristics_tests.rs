@@ -1015,7 +1015,8 @@ fn test_route_rule_group_switches_off_only_its_hands() {
     // #460: switching off the group of #154, #155 or #156 lifts the route
     // lock from the hands that rule decides, and from no others.
     let full = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
-        .with_group(HeuristicGroup::FewPairsStandard);
+        .with_group(HeuristicGroup::FewPairsStandard)
+        .with_group(HeuristicGroup::CompositeStandard);
     let groups = [
         HeuristicGroup::FewPairsStandard,
         HeuristicGroup::CompositeStandard,
@@ -1066,6 +1067,57 @@ fn test_few_pairs_standard_is_off_by_default() {
     assert!(penalties.iter().all(|&p| p == 0.0), "{penalties:?}");
     let on = default.with_group(HeuristicGroup::FewPairsStandard);
     assert!(route_penalties(&hand, &on).iter().any(|&p| p < 0.0));
+}
+
+#[test]
+fn test_composite_standard_is_off_by_default() {
+    // #155: with four pairs that extend sideways, the rule kept to the
+    // standard form and stepped back from seven pairs one step closer. The
+    // CPU played better without it.
+    let default = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    assert!(HeuristicGroup::OFF_BY_DEFAULT.contains(&HeuristicGroup::CompositeStandard));
+    assert!(!default.uses(HeuristicGroup::CompositeStandard));
+    assert!(default.uses(HeuristicGroup::StiffSevenPairs));
+    let hand = composite_pairs_hand();
+    let penalties = route_penalties(&hand, &default);
+    assert!(penalties.iter().all(|&p| p == 0.0), "{penalties:?}");
+    let on = default
+        .clone()
+        .with_group(HeuristicGroup::CompositeStandard);
+    assert!(route_penalties(&hand, &on).iter().any(|&p| p < 0.0));
+
+    // 12244m 7789p 336s South, drawing Green: seven pairs is one step
+    // closer than the standard form.
+    let hand = drawn_hand(
+        &[
+            Tile::M2,
+            Tile::M2,
+            Tile::M4,
+            Tile::M4,
+            Tile::P7,
+            Tile::P7,
+            Tile::S3,
+            Tile::S3,
+            Tile::M1,
+            Tile::P8,
+            Tile::P9,
+            Tile::S6,
+            Tile::Z2,
+        ],
+        Tile::Z6,
+    );
+    let shanten_after_best = |config: &CpuConfig| {
+        let candidates = evaluate_discards(&hand, config);
+        let best = crate::cpu::evaluator::select_best_discard(&candidates, config, true, &hand)
+            .expect("a discard");
+        let nearest = candidates.iter().map(|c| c.shanten.as_i32()).min();
+        let after = candidates.iter().find(|c| c.tile.get() == best.get());
+        (after.map(|c| c.shanten.as_i32()), nearest)
+    };
+    let (after, nearest) = shanten_after_best(&default);
+    assert_eq!(after, nearest);
+    let (after, nearest) = shanten_after_best(&on);
+    assert!(after > nearest, "{after:?} {nearest:?}");
 }
 
 #[test]
