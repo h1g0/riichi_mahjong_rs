@@ -260,6 +260,22 @@ fn a_variant_must_differ_from_the_cpu() {
 }
 
 #[test]
+fn a_variant_cannot_switch_on_what_the_cpu_never_plays() {
+    // PR #473 review: switching on a group above the CPU's level, or any
+    // group without heuristics, changes nothing.
+    let level = |level| CpuConfig::new(level, CpuPersonality::Balanced);
+    for (cpu, name) in [
+        (level(CpuLevel::Normal), "on=PointsAhead"),
+        (level(CpuLevel::Normal), "on=YakuAim"),
+        (level(CpuLevel::Weak), "on=ThreatMelds"),
+        (cpu().without_heuristics(), "on=RouteLock"),
+    ] {
+        assert!(Variant::parse(&cpu, name).is_err(), "{name} was accepted");
+    }
+    assert!(Variant::parse(&level(CpuLevel::Strong), "on=YakuAim").is_ok());
+}
+
+#[test]
 fn three_player_games_are_refused() {
     let result = export_game(&cpu(), &[], &GameSettings::sanma_default(), 0, 1);
     assert!(result.is_err());

@@ -61,8 +61,9 @@ impl Variant {
     /// Parses `<group>` (switched off) or `on=<group>` (switched on) against
     /// the CPU `base`.
     ///
-    /// Refuses a change that would leave `base` as it is, since comparing two
-    /// identical CPUs would look like a heuristic that never matters.
+    /// Refuses a change that would leave `base` as it is, such as switching on
+    /// a group above its level, since comparing two identical CPUs would look
+    /// like a heuristic that never matters.
     pub fn parse(base: &CpuConfig, name: &str) -> Result<Self, String> {
         let (group_name, switch_on) = match name.strip_prefix("on=") {
             Some(group) => (group, true),
@@ -82,6 +83,12 @@ impl Variant {
         } else {
             base.clone().without_group(group)
         };
+        if config.uses(group) != switch_on {
+            return Err(format!(
+                "{group:?} cannot be switched on: this {:?} CPU never plays it",
+                base.level
+            ));
+        }
         Ok(Self {
             name: name.to_owned(),
             config,
