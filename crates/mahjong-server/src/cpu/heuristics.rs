@@ -169,8 +169,7 @@ heuristic_groups! {
     /// can expect to win.
     WorthwhileCall,
     /// Three or more steps from tenpai, no call but the pon of a value
-    /// honour, unless the personality is speedy; against a riichi, none from
-    /// two steps, whatever the personality.
+    /// honour; against a riichi, none from two steps. Speedy CPUs are exempt.
     DistantCall,
     /// When folding against a riichi short of tenpai, weigh safety over any
     /// shape that a discard keeps.
@@ -1739,8 +1738,8 @@ pub enum CallJudgement {
 ///   the stricter #157/#164 conditions from normal up;
 /// - suppress cheap distant calls (#165, normal+): no yaku-less 2+
 ///   shanten calls (the dealer is exempt);
-/// - no call far from tenpai (normal+), but for a value honour or a speedy
-///   CPU with no one in riichi;
+/// - no call far from tenpai (normal+, but not speedy CPUs), but for a value
+///   honour with no one in riichi;
 /// - pon value-honour pairs early (#163, weak+), whatever the
 ///   personality.
 ///
@@ -2166,12 +2165,14 @@ fn steps_before_call(state: &CpuGameState) -> i32 {
 /// secures a yaku, but not even that is worth it against a riichi, which
 /// leaves no time for the steps that remain.
 ///
-/// A speedy CPU calls early all the same while no one is in riichi. That is
-/// its style, not its best play.
+/// A speedy CPU calls early all the same. That is its style, not its best
+/// play.
 fn is_distant_call(ctx: &CallContext, yakuhai: bool) -> bool {
+    if ctx.config.personality == CpuPersonality::Speedy {
+        return false;
+    }
     let steps = steps_before_call(ctx.state);
-    let calls_early = yakuhai || ctx.config.personality == CpuPersonality::Speedy;
-    (steps >= 3 && !calls_early) || (steps >= 2 && ctx.state.opponent_in_riichi())
+    (steps >= 3 && !yakuhai) || (steps >= 2 && ctx.state.opponent_in_riichi())
 }
 
 /// Whether a call one or two steps from tenpai leaves fewer points to expect
@@ -2266,7 +2267,8 @@ fn chi_waits_for_the_draw(state: &CpuGameState, called_tile: Tile, hand_tiles: [
 /// Applies the same rules as `judge_pon` minus the value-honour
 /// encouragement: avoid the bare pair (#166), no yakuless calls (#162,
 /// with strict #157/#164 prospects from normal up), suppress cheap distant
-/// calls (#165, normal+), and no call far from tenpai (normal+).
+/// calls (#165, normal+), and no call far from tenpai (normal+, but not
+/// speedy CPUs).
 ///
 /// The caller has already verified the call lowers the shanten.
 pub fn judge_chi(ctx: &CallContext, called_tile: Tile, hand_tiles: [Tile; 2]) -> CallJudgement {

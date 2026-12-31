@@ -5778,11 +5778,11 @@ fn test_no_call_far_from_tenpai() {
             let without = config.without_group(HeuristicGroup::DistantCall);
             assert_eq!(judge(&threatened, &without), [Neutral, Encourage]);
 
-            // A speedy CPU keeps its early calls, but not against a riichi.
+            // A speedy CPU keeps its early calls, against a riichi too.
             let speedy = CpuConfig::new(level, CpuPersonality::Speedy)
                 .without_group(HeuristicGroup::WorthwhileCall);
             assert_eq!(judge(&state, &speedy), [Neutral, Encourage], "{steps}");
-            assert_eq!(judge(&threatened, &speedy), riichi, "{steps}, {level:?}");
+            assert_eq!(judge(&threatened, &speedy), [Neutral, Encourage], "{steps}");
         }
         let weak = CpuConfig::new(CpuLevel::Weak, CpuPersonality::Balanced);
         assert_eq!(judge(&threatened, &weak), [Neutral, Encourage]);
