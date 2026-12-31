@@ -2100,11 +2100,11 @@ fn test_judge_riichi_damaten_with_mangan() {
 // --- Damaten by score tier (#399) ---
 
 /// A non-yakuman damaten ron of `han` and `fu`.
-fn ron_estimate(han: u32, fu: u32) -> RonEstimate {
-    RonEstimate {
+fn ron_estimate(han: u32, fu: u32) -> WinEstimate {
+    WinEstimate {
         han,
         fu,
-        yakuman_ron: None,
+        yakuman: None,
     }
 }
 
@@ -2136,10 +2136,14 @@ fn test_riichi_adds_no_tier_follows_the_issue_table() {
         );
     }
 
-    let yakuman = RonEstimate {
+    let yakuman = WinEstimate {
         han: 13,
         fu: 40,
-        yakuman_ron: Some(32000),
+        yakuman: Some(YakumanPayments {
+            ron: 32000,
+            tsumo_double: 16000,
+            tsumo_single: 8000,
+        }),
     };
     assert!(riichi_adds_no_tier(&state, &yakuman));
 }
@@ -5681,4 +5685,56 @@ fn test_value_honour_pons_ignore_the_points_to_expect() {
         config: &config,
     };
     assert_eq!(judge_pon(&ctx, white), CallJudgement::Encourage);
+}
+
+#[test]
+fn test_tsumo_points_add_up_every_payment() {
+    // PR #469 review. Riichi, Pinfu and Fully Concealed Hand on 4p: 700 and
+    // 1,300, or 1,300 from everyone for the dealer.
+    let pinfu = tiles(&[
+        Tile::M1,
+        Tile::M2,
+        Tile::M3,
+        Tile::M4,
+        Tile::M5,
+        Tile::M6,
+        Tile::P2,
+        Tile::P3,
+        Tile::S6,
+        Tile::S7,
+        Tile::S8,
+        Tile::S9,
+        Tile::S9,
+    ]);
+    // Three Great Dragons and a 1m head short of 5m: 8,000 and 16,000.
+    let dragons = tiles(&[
+        Tile::M1,
+        Tile::M1,
+        Tile::M4,
+        Tile::M6,
+        Tile::Z5,
+        Tile::Z5,
+        Tile::Z5,
+        Tile::Z6,
+        Tile::Z6,
+        Tile::Z6,
+        Tile::Z7,
+        Tile::Z7,
+        Tile::Z7,
+    ]);
+    let mut state = CpuGameState::new();
+    let points = |state: &CpuGameState, hand, wait| {
+        estimate_tsumo_points(state, hand, &[], wait, RiichiTiming::Later)
+    };
+    state.my_seat_wind = Wind::South;
+    assert_eq!(points(&state, &pinfu, Tile::P4), Some(2700));
+    assert_eq!(points(&state, &dragons, Tile::M5), Some(32000));
+    state.my_seat_wind = Wind::East;
+    assert_eq!(points(&state, &pinfu, Tile::P4), Some(3900));
+    assert_eq!(points(&state, &dragons, Tile::M5), Some(48000));
+    // One player fewer pays in a three-player game.
+    state.three_player = true;
+    assert_eq!(points(&state, &pinfu, Tile::P4), Some(2600));
+    state.my_seat_wind = Wind::South;
+    assert_eq!(points(&state, &pinfu, Tile::P4), Some(2000));
 }

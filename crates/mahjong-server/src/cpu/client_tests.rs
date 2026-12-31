@@ -2721,12 +2721,14 @@ fn test_call_style_sets_which_pons_are_made() {
 #[test]
 fn test_call_style_overrides_the_personality() {
     // #403: HighValue never chis; with the closer style it chis 6p onto
-    // 4-5p like Balanced.
+    // 4-5p like Balanced. The closed hand can expect more points, so
+    // WorthwhileCall is switched off.
     let chi = |config: CpuConfig| {
         offered(config, &WHITE_PAIR_TWO_STEPS, Tile::P6)
             .select_chi_option(&[[Tile::new(Tile::P4), Tile::new(Tile::P5)]])
     };
-    let high_value = CpuConfig::new(CpuLevel::Normal, CpuPersonality::HighValue);
+    let high_value = CpuConfig::new(CpuLevel::Normal, CpuPersonality::HighValue)
+        .without_group(HeuristicGroup::WorthwhileCall);
     assert_eq!(chi(high_value.clone()), None);
     assert!(chi(high_value.clone().with_call_style(CallStyle::Closer)).is_some());
     assert_eq!(
@@ -2822,15 +2824,16 @@ fn test_live_tile_calls_is_off_by_default() {
 #[test]
 fn test_live_tile_calls_closed_hand_draws_a_live_shape_itself() {
     // #402: 6p onto the closed 4-5p, with eight 3p and 6p left: the hand
-    // draws them itself. Once only four are left, it calls.
-    let live_tiles = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
-        .with_group(HeuristicGroup::LiveTileCalls);
+    // draws them itself. Once only four are left, it calls. WorthwhileCall,
+    // which refuses the call either way, is switched off.
+    let default = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+        .without_group(HeuristicGroup::WorthwhileCall);
+    let live_tiles = default.clone().with_group(HeuristicGroup::LiveTileCalls);
     let chi = |config: CpuConfig, discards: &[u32]| {
         let mut client = offered(config, &WHITE_PAIR_TWO_STEPS, Tile::P6);
         client.state.all_discards[2] = types(discards);
         client.select_chi_option(&[[Tile::new(Tile::P4), Tile::new(Tile::P5)]])
     };
-    let default = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
     assert!(chi(default, &[]).is_some());
     assert_eq!(chi(live_tiles.clone(), &[]), None);
     assert!(chi(live_tiles, &[Tile::P3, Tile::P3, Tile::P3, Tile::P6]).is_some());

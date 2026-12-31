@@ -2664,7 +2664,7 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
         .map(|&t| 4u32.saturating_sub(visible[t as usize] as u32))
         .sum();
 
-    let estimates: Vec<Option<RonEstimate>> = waits
+    let estimates: Vec<Option<WinEstimate>> = waits
         .iter()
         .map(|&w| estimate_ron(ctx.state, &remaining, &melds, w, RiichiTiming::Never))
         .collect();
@@ -2779,7 +2779,7 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
 /// mangan or better that riichi's extra han would leave in its tier
 /// (#399): riichi then gains only through ura dora, ippatsu and the like,
 /// while five han would give up a sure haneman.
-fn damaten_for_value(ctx: &CallContext, estimates: &[Option<RonEstimate>]) -> bool {
+fn damaten_for_value(ctx: &CallContext, estimates: &[Option<WinEstimate>]) -> bool {
     let five_han = estimates
         .iter()
         .all(|ron| ron.as_ref().is_some_and(|ron| ron.han >= 5));
@@ -2810,17 +2810,17 @@ const MANGAN_BASE_POINTS: u32 = 2000;
 /// would not raise its base points (#399). Riichi adds no fu to a closed
 /// ron, so the fu stay. Base points rather than [`ScoreRank`] decide,
 /// since without mangan rounding up 4 han 40 fu is still a capped mangan.
-fn riichi_adds_no_tier(state: &CpuGameState, ron: &RonEstimate) -> bool {
+fn riichi_adds_no_tier(state: &CpuGameState, ron: &WinEstimate) -> bool {
     let damaten = ron_base_points(state, ron, ron.han);
     damaten >= MANGAN_BASE_POINTS && ron_base_points(state, ron, ron.han + 1) == damaten
 }
 
 /// Base points of `ron` counted at `han`, under the table's rules.
-fn ron_base_points(state: &CpuGameState, ron: &RonEstimate, han: u32) -> u32 {
+fn ron_base_points(state: &CpuGameState, ron: &WinEstimate, han: u32) -> u32 {
     let rank = determine_rank_with_rules(
         han,
         ron.fu,
-        ron.yakuman_ron.is_some(),
+        ron.yakuman.is_some(),
         state.counted_yakuman,
         state.kiriage_mangan,
     );
@@ -3000,32 +3000,69 @@ pub(crate) fn estimate_ron_points(
     riichi: RiichiTiming,
 ) -> Option<i32> {
     let ron = estimate_ron(state, remaining, melds, wait, riichi)?;
-    if let Some(points) = ron.yakuman_ron {
-        return Some(points as i32);
+    if let Some(yakuman) = ron.yakuman {
+        return Some(yakuman.ron as i32);
     }
-    let rank = determine_rank_with_rules(
-        ron.han,
-        ron.fu,
-        false,
-        state.counted_yakuman,
-        state.kiriage_mangan,
-    );
-    let base = calculate_base_points(ron.han, ron.fu, rank);
     let multiplier = if state.my_seat_wind == Wind::East {
         6
     } else {
         4
     };
-    Some(round_up_to_100(base * multiplier) as i32)
+    Some(round_up_to_100(ron.base_points(state) * multiplier) as i32)
 }
 
-/// Han (dora included) and fu of a hypothetical ron win.
-struct RonEstimate {
+/// The same for drawing `wait` ourselves: what all the others pay together,
+/// each their usual share in a three-player game too.
+pub(crate) fn estimate_tsumo_points(
+    state: &CpuGameState,
+    remaining: &[Tile],
+    melds: &[Meld],
+    wait: TileType,
+    riichi: RiichiTiming,
+) -> Option<i32> {
+    let tsumo = estimate_win(state, remaining, melds, wait, riichi, true)?;
+    let payment = |yakuman: fn(&YakumanPayments) -> u32, multiplier: u32| match &tsumo.yakuman {
+        Some(payments) => yakuman(payments),
+        None => round_up_to_100(tsumo.base_points(state) * multiplier),
+    };
+    let others = state.player_count() as u32 - 1;
+    let points = if state.my_seat_wind == Wind::East {
+        payment(|yakuman| yakuman.tsumo_double, 2) * others
+    } else {
+        payment(|yakuman| yakuman.tsumo_double, 2)
+            + payment(|yakuman| yakuman.tsumo_single, 1) * (others - 1)
+    };
+    Some(points as i32)
+}
+
+/// Han (dora included) and fu of a hypothetical win.
+struct WinEstimate {
     han: u32,
     fu: u32,
-    /// For a yakuman, core scoring's ron payment, which counts every
-    /// yakuman of a double or stacked one; the rank alone counts one.
-    yakuman_ron: Option<u32>,
+    yakuman: Option<YakumanPayments>,
+}
+
+/// Core scoring's payments for a yakuman, which count every yakuman of a
+/// double or stacked one; the rank alone counts one.
+struct YakumanPayments {
+    ron: u32,
+    /// Paid on a tsumo by the dealer, or by everyone to the dealer.
+    tsumo_double: u32,
+    /// Paid on a tsumo by each other player, to a non-dealer.
+    tsumo_single: u32,
+}
+
+impl WinEstimate {
+    fn base_points(&self, state: &CpuGameState) -> u32 {
+        let rank = determine_rank_with_rules(
+            self.han,
+            self.fu,
+            false,
+            state.counted_yakuman,
+            state.kiriage_mangan,
+        );
+        calculate_base_points(self.han, self.fu, rank)
+    }
 }
 
 /// When a hypothetical win declared its riichi.
@@ -3046,7 +3083,19 @@ fn estimate_ron(
     melds: &[Meld],
     wait: TileType,
     riichi: RiichiTiming,
-) -> Option<RonEstimate> {
+) -> Option<WinEstimate> {
+    estimate_win(state, remaining, melds, wait, riichi, false)
+}
+
+/// A hypothetical win on `wait`, by ron or, if `self_drawn`, by tsumo.
+fn estimate_win(
+    state: &CpuGameState,
+    remaining: &[Tile],
+    melds: &[Meld],
+    wait: TileType,
+    riichi: RiichiTiming,
+    self_drawn: bool,
+) -> Option<WinEstimate> {
     let win_tile = Tile::new(wait);
     let hand = Hand::new_with_melds(remaining.to_vec(), melds.to_vec(), Some(win_tile));
     let analyzer = HandAnalyzer::new(&hand).ok()?;
@@ -3055,7 +3104,7 @@ fn estimate_ron(
     }
 
     let mut status = Status::new();
-    status.is_self_drawn = false;
+    status.is_self_drawn = self_drawn;
     status.has_claimed_riichi = riichi != RiichiTiming::Never;
     status.is_double_riichi = riichi == RiichiTiming::Now && state.riichi_would_be_double();
     status.seat_wind = state.my_seat_wind;
@@ -3089,14 +3138,23 @@ fn estimate_ron(
         state,
     ) + pei_dora_count(state);
 
-    Some(RonEstimate {
+    let yakuman = if status.is_dealer {
+        YakumanPayments {
+            ron: result.dealer_ron,
+            tsumo_double: result.dealer_tsumo_all,
+            tsumo_single: 0,
+        }
+    } else {
+        YakumanPayments {
+            ron: result.non_dealer_ron,
+            tsumo_double: result.non_dealer_tsumo_dealer,
+            tsumo_single: result.non_dealer_tsumo_non_dealer,
+        }
+    };
+    Some(WinEstimate {
         han: result.han + dora,
         fu: result.fu,
-        yakuman_ron: (result.rank == ScoreRank::Yakuman).then_some(if status.is_dealer {
-            result.dealer_ron
-        } else {
-            result.non_dealer_ron
-        }),
+        yakuman: (result.rank == ScoreRank::Yakuman).then_some(yakuman),
     })
 }
 
