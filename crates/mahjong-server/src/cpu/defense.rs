@@ -39,7 +39,7 @@ const FLUSH_OFF_SUIT_WEIGHT: f64 = 0.3;
 /// Risk per chance of dealing in. A 4, 5 or 6 with no suji keeps the safety
 /// of 0.15 that [`safety_by_kind`] gives it with ten two-sided waits left, as
 /// is usual when folding.
-const RISK_PER_RATE: f64 = 6.8;
+pub(crate) const RISK_PER_RATE: f64 = 6.8;
 
 /// Largest share of the waits on a tile behind a wall.
 const KABE_SHARE: f64 = 0.10;

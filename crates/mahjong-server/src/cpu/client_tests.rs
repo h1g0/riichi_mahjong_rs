@@ -2443,6 +2443,64 @@ fn test_no_riichi_without_outs() {
     assert!(declares(4, 0), "4 left: one more draw");
 }
 
+/// The kind that a seven-pairs hand with single 1m and 5p, drawing its sixth
+/// pair, discards to declare riichi with `discarded` in its own river and
+/// `seen_1m` copies of 1m in others'.
+fn seven_pairs_riichi_discard(config: &CpuConfig, discarded: &[u32], seen_1m: usize) -> u32 {
+    let mut client = CpuClient::new(config.clone());
+    client.handle_event(&game_started_event(
+        Wind::South,
+        types(&[
+            Tile::M1,
+            Tile::M3,
+            Tile::M3,
+            Tile::M7,
+            Tile::M7,
+            Tile::P5,
+            Tile::P8,
+            Tile::P8,
+            Tile::S2,
+            Tile::S2,
+            Tile::S6,
+            Tile::S6,
+            Tile::Z2,
+        ]),
+    ));
+    client.state.all_discards[1] = types(discarded);
+    client.state.all_discards[2] = vec![Tile::new(Tile::M1); seen_1m];
+    let action = client.handle_event(&ServerEvent::TileDrawn {
+        tile: Tile::new(Tile::Z2),
+        remaining_tiles: 40,
+        can_tsumo: false,
+        can_riichi: true,
+        is_furiten: false,
+    });
+    match action {
+        Some(ClientAction::Riichi { tile: Some(tile) }) => tile.get(),
+        action => panic!("no riichi from the hand: {action:?}"),
+    }
+}
+
+#[test]
+fn test_riichi_waits_on_what_comes_out_most() {
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    // Three copies each: a 1m comes out twice as often as a 5p, and so it
+    // does with only two left.
+    assert_eq!(seven_pairs_riichi_discard(&strong, &[], 0), Tile::P5);
+    assert_eq!(seven_pairs_riichi_discard(&strong, &[], 1), Tile::P5);
+    // Not with one left, nor when it could only be drawn.
+    assert_eq!(seven_pairs_riichi_discard(&strong, &[], 2), Tile::M1);
+    let furiten = &[Tile::M1];
+    assert_eq!(seven_pairs_riichi_discard(&strong, furiten, 0), Tile::M1);
+
+    // The other levels count the copies alone.
+    let normal = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    let without = strong.without_group(HeuristicGroup::WaitKinds);
+    for config in [normal, without] {
+        assert_eq!(seven_pairs_riichi_discard(&config, &[], 1), Tile::M1);
+    }
+}
+
 #[test]
 fn test_keeps_seven_pairs_tenpai() {
     // #418: the three hands from the issue, turn 11, no riichi. Each

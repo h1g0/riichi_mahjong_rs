@@ -2116,6 +2116,39 @@ fn test_judge_riichi_declares_with_no_yaku() {
 }
 
 #[test]
+fn test_riichi_worth_weighs_chance_and_points() {
+    let state = riichi_state(&GOOD_SHAPE_TENPAI, Tile::Z3);
+    let with_safety = |state: &CpuGameState, hand: &[u32], safety| {
+        let visible = state.visible_tile_counts();
+        let discard = Tile::new(Tile::Z3);
+        riichi_worth(state, &tiles(hand), &[], &visible, discard, safety)
+    };
+    let worth = |state: &CpuGameState, hand: &[u32]| with_safety(state, hand, 1.0);
+    // A two-sided wait beats a closed one, and dora are worth having.
+    let plain = worth(&state, &GOOD_SHAPE_TENPAI);
+    assert!(plain > worth(&state, &CHEAP_KANCHAN_TENPAI));
+    let mut dora = state.clone();
+    dora.dora_indicators = tiles(&[Tile::S7]);
+    assert!(worth(&dora, &GOOD_SHAPE_TENPAI) > plain);
+
+    // Fewer draws, another riichi and a wait of our own river cost chances.
+    let mut late = state.clone();
+    late.remaining_tiles = 12;
+    let mut chased = state.clone();
+    chased.player_riichi[2] = true;
+    let mut furiten = state.clone();
+    let me = CpuGameState::wind_to_index(state.my_seat_wind);
+    furiten.all_discards[me] = tiles(&[Tile::M6]);
+    for worse in [&late, &chased, &furiten] {
+        assert!(worth(worse, &GOOD_SHAPE_TENPAI) < plain);
+    }
+
+    // A dangerous discard counts, but does not outweigh a far better wait.
+    let dangerous = with_safety(&state, &GOOD_SHAPE_TENPAI, 0.0);
+    assert!(dangerous < plain && dangerous > worth(&state, &CHEAP_KANCHAN_TENPAI));
+}
+
+#[test]
 fn test_judge_riichi_damaten_with_mangan() {
     // #170: damaten mangan on every wait (tanyao+pinfu+3 dora): damaten.
     let mut state = riichi_state(&GOOD_SHAPE_TENPAI, Tile::Z3);

@@ -535,8 +535,10 @@ impl CpuClient {
 
     /// Picks the riichi declaration discard.
     ///
-    /// With [`HeuristicGroup::RiichiTileWaits`] active, maximizes the wait
-    /// count and breaks ties on safety; otherwise safety alone decides.
+    /// With [`HeuristicGroup::WaitKinds`] active, maximizes what the riichi
+    /// can expect ([`heuristics::riichi_worth`]), or else, with
+    /// [`HeuristicGroup::RiichiTileWaits`], the wait count, and breaks ties on
+    /// safety; without either, safety alone decides.
     ///
     /// Returns `Some(Some(tile))` for a hand discard, `Some(None)` for
     /// tsumogiri, and `None` when no discard preserves tenpai.
@@ -549,7 +551,7 @@ impl CpuClient {
         // Include melds so hands with a concealed kan are judged correctly.
         let melds = self.state.my_melds_for_analysis();
         let visible = self.state.visible_tile_counts();
-        let mut best: Option<(Tile, u32, f64)> = None;
+        let mut best: Option<(Tile, f64, f64)> = None;
 
         for (i, &tile) in all_tiles.iter().enumerate() {
             let mut remaining: Vec<Tile> = all_tiles.clone();
@@ -559,12 +561,23 @@ impl CpuClient {
             let shanten = calc_shanten_number(&hand);
 
             if shanten.is_ready() {
-                let waits = if self.config.applies(HeuristicGroup::RiichiTileWaits) {
-                    heuristics::remaining_wait_count(&remaining, &melds, &visible)
-                } else {
-                    0
-                };
                 let safety = super::defense::evaluate_safety(tile, &self.state, &self.config);
+                let waits = if self.config.applies(HeuristicGroup::WaitKinds) {
+                    heuristics::riichi_worth(
+                        &self.state,
+                        &remaining,
+                        &melds,
+                        &visible,
+                        tile,
+                        safety,
+                    )
+                } else if self.config.applies(HeuristicGroup::RiichiTileWaits) {
+                    f64::from(heuristics::remaining_wait_count(
+                        &remaining, &melds, &visible,
+                    ))
+                } else {
+                    0.0
+                };
                 let is_better = match best {
                     Some((_, best_waits, best_safety)) => {
                         waits > best_waits || (waits == best_waits && safety > best_safety)

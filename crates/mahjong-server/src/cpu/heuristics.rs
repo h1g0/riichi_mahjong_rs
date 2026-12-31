@@ -217,6 +217,10 @@ heuristic_groups! {
     /// two-sided waits are still open, in place of [`Self::ReadingDetail`]'s
     /// rough order, and add up the danger of every threat. Strong only.
     DealInRates => Advanced,
+    /// Pick the riichi discard by the chance of winning on its waits, as
+    /// honours and terminals come out more often than middle tiles, and by
+    /// the points of the hand, in place of [`Self::RiichiTileWaits`]'s count.
+    WaitKinds => Advanced,
     // The groups below are off by default; see `OFF_BY_DEFAULT`.
     /// Keep one safe tile until tenpai, for the first discard after a
     /// riichi (#400). Off by default.
@@ -2741,6 +2745,83 @@ pub enum RiichiJudgement {
     Damaten,
     /// Undecided; the aggressiveness judgement applies
     Neutral,
+}
+
+/// Whether the tenpai on `waits` that discarding `discard` leaves cannot win
+/// by ron, as we have discarded one of them.
+fn is_furiten_after(state: &CpuGameState, waits: &[TileType], discard: Tile) -> bool {
+    waits.iter().any(|&wait| {
+        wait == discard.get() || state.my_discards().iter().any(|tile| tile.get() == wait)
+    })
+}
+
+/// How fast a riichi wins on each unseen copy of a wait, by its kind, in 17,061
+/// riichis of 1,400 East-South self-play games. See [`riichi_worth`].
+fn copy_weight(wait: TileType) -> f64 {
+    if wait >= Tile::Z1 {
+        return 0.298;
+    }
+    match wait % 9 {
+        0 | 8 => 0.246,
+        1 | 7 => 0.164,
+        2 | 6 => 0.130,
+        _ => 0.117,
+    }
+}
+
+/// [`copy_weight`] of every wait of a furiten tenpai, which can only draw it.
+const FURITEN_COPY_WEIGHT: f64 = 0.058;
+
+/// What a win is worth besides its points: it also saves what the hand would
+/// lose otherwise, about as much on average in the games of [`copy_weight`].
+const WIN_BONUS_POINTS: f64 = 3000.0;
+
+/// What a deal-in costs on average in such games.
+const DEAL_IN_POINTS: f64 = 5700.0;
+
+/// What a riichi that discards `discard`, of the given `safety`, and leaves
+/// `remaining` can expect: its chance to win, times the points and
+/// [`WIN_BONUS_POINTS`], less what the discard may deal in.
+///
+/// The chance is `1 - exp(-rate)`, with the rate fitted to the games of
+/// [`copy_weight`]: the weighted copies to the power 0.75, times
+/// `(tiles left / 40)` to the power 0.65, less against another riichi.
+pub(crate) fn riichi_worth(
+    state: &CpuGameState,
+    remaining: &[Tile],
+    melds: &[Meld],
+    visible: &[u8; 34],
+    discard: Tile,
+    safety: f64,
+) -> f64 {
+    let waits = waiting_tiles(remaining, melds);
+    let furiten = is_furiten_after(state, &waits, discard);
+    let mut copies = 0.0;
+    let mut points = 0.0;
+    for &wait in &waits {
+        let live = f64::from(4u8.saturating_sub(visible[wait as usize]));
+        let (weight, win) = if furiten {
+            let win = estimate_tsumo_points(state, remaining, melds, wait, RiichiTiming::Now);
+            (FURITEN_COPY_WEIGHT, win)
+        } else {
+            let win = estimate_ron_points(state, remaining, melds, wait, RiichiTiming::Now);
+            (copy_weight(wait), win)
+        };
+        copies += live * weight;
+        points += live * weight * f64::from(win.unwrap_or(0));
+    }
+    let deal_in = (1.0 - safety) / defense::RISK_PER_RATE * DEAL_IN_POINTS;
+    if copies == 0.0 {
+        return -deal_in;
+    }
+    let chased = if state.opponent_in_riichi() {
+        0.734
+    } else {
+        1.0
+    };
+    let left = (state.remaining_tiles as f64 + 1.0) / 40.0;
+    let rate = copies.powf(0.75) * left.powf(0.652) * chased;
+    (1.0 - (-rate).exp()) * (points / copies + WIN_BONUS_POINTS) - deal_in
 }
 
 /// Heuristic verdict on declaring riichi.

@@ -196,7 +196,7 @@ starts in the advanced tier unless people commonly play by it:
 |---|---|---|
 | Basic | weak, normal, strong | What a beginner learns first: isolated honours and terminals go first, two-sided shapes and dora stay, no call without a yaku, value-honour pons, riichi on a yakuless or good wait, folding from genbutsu when far from tenpai. |
 | Common | normal, strong | What people commonly play by: five blocks, seven pairs or the standard form, counting the tiles a hand can draw, one-chance and dora neighbours, reading melds, flushes and yakuman signs, folding cheap hands, no calls far from tenpai, damaten on a mangan, formal tenpai, placement. |
-| Advanced | strong | What takes calculation or statistics: looking two draws ahead, the points a discard or a call can expect, measured deal-in rates, folding a narrow hand rather than pushing a dangerous tile, keeping the shape while folding. |
+| Advanced | strong | What takes calculation or statistics: looking two draws ahead, the points a discard or a call can expect, measured deal-in rates, waits that come out more often, folding a narrow hand rather than pushing a dangerous tile, keeping the shape while folding. |
 
 To change how the CPU plays, you almost always want a new `DiscardHeuristic` in
 `heuristics.rs` rather than a branch elsewhere. Validate with the simulation
