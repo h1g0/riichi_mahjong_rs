@@ -19,7 +19,7 @@ const GROUPS: [&str; 4] = ["RouteLock", "YakuhaiPon", "NoYakuCall", "GoodShapeRi
 /// A game with plenty of what the tests below look for: eleven changed
 /// decisions, seven of them calls. Pick another when a change to the CPU's
 /// play makes one go missing.
-const SEED: u64 = 38;
+const SEED: u64 = 18;
 
 fn export() -> String {
     let variants = GROUPS.map(|name| Variant::parse(&cpu(), name).expect("a known group"));

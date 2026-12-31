@@ -106,7 +106,8 @@ heuristic_groups! {
     /// One-chance, live value honours and dora neighbours in tile safety
     /// (#175, #177).
     ReadingDetail,
-    /// Keep a near-tenpai hand moving while discarding safely (#179).
+    /// Keep a near-tenpai hand moving while discarding safely (#179); with
+    /// [`HeuristicGroup::FirmFold`], a tenpai only.
     Mawashi,
     /// Never discard a dangerous tile as the last discard (#186).
     LastDiscard,
@@ -165,6 +166,12 @@ heuristic_groups! {
     /// One or two steps from tenpai, no call that lowers the points the hand
     /// can expect to win.
     WorthwhileCall,
+    /// When folding short of tenpai, weigh safety over any shape that a
+    /// discard keeps.
+    FirmFold,
+    /// One step from tenpai against a riichi, fold rather than push a
+    /// dangerous tile for a narrow shape.
+    RiskyPush,
     // The groups below are off by default; see `OFF_BY_DEFAULT`.
     /// Keep one safe tile until tenpai, for the first discard after a
     /// riichi (#400). Off by default.
@@ -802,6 +809,11 @@ pub fn points_ahead_bonuses(ctx: &DiscardContext, candidates: &[DiscardCandidate
     }
 }
 
+/// Weight of safety when folding short of tenpai. A suji is worth a shanten
+/// step less than a genbutsu: a hand that will not push has little use for
+/// its shape.
+const FIRM_FOLD_WEIGHT: f64 = 400.0;
+
 /// #173/#174/#176: when defending, safety dominates (full fold).
 ///
 /// A heavy weight on safety orders discards genbutsu > suji/honours >
@@ -809,13 +821,15 @@ pub fn points_ahead_bonuses(ctx: &DiscardContext, candidates: &[DiscardCandidate
 /// Weight 300 equals three shanten steps, so genbutsu is discarded even
 /// at the cost of tenpai.
 ///
-/// #179 (strong): when folding at tenpai/1-shanten the weight drops to
-/// 150. A suji-sized safety difference (0.25 -> 37.5 points) can then no
-/// longer beat one shanten step (100), so instead of wrecking the shape
-/// with genbutsu the CPU plays safe-ish tiles (suji, honours) and keeps a
-/// path back to tenpai - "mawashi" play. The gap to an off-suji inside
-/// tile (0.85 -> 127.5) still exceeds a shanten step, so the shape is
-/// never protected by pushing a dangerous tile.
+/// Short of tenpai, [`FIRM_FOLD_WEIGHT`] takes its place (normal+).
+///
+/// #179 (strong): when folding at tenpai the weight drops to 150. A
+/// suji-sized safety difference (0.25 -> 37.5 points) can then no longer
+/// beat one shanten step (100), so instead of wrecking the shape with
+/// genbutsu the CPU plays safe-ish tiles (suji, honours) and keeps the
+/// tenpai - "mawashi" play. The gap to an off-suji inside tile (0.85 ->
+/// 127.5) still exceeds a shanten step, so the shape is never protected by
+/// pushing a dangerous tile.
 fn defense_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
     if ctx.attacking {
         return 0.0;
@@ -828,11 +842,20 @@ fn defense_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
         all_tiles.push(drawn);
     }
     let hand = Hand::new_with_melds(all_tiles, ctx.state.my_melds_for_analysis(), None);
-    let close = calc_shanten_number(&hand).as_i32() <= 1;
+    let shanten = calc_shanten_number(&hand).as_i32();
+    let firm = shanten >= 1
+        && ctx.config.level >= CpuLevel::Normal
+        && ctx.config.applies(HeuristicGroup::FirmFold);
+    if firm {
+        weight = FIRM_FOLD_WEIGHT;
+    }
 
-    if close {
+    if shanten <= 1 {
         // #179 (strong): mawashi play.
-        if ctx.config.level >= CpuLevel::Strong && ctx.config.applies(HeuristicGroup::Mawashi) {
+        if !firm
+            && ctx.config.level >= CpuLevel::Strong
+            && ctx.config.applies(HeuristicGroup::Mawashi)
+        {
             weight = 150.0;
         }
         // #184 (normal+): near the exhaustive draw, chase a formal tenpai
@@ -901,6 +924,31 @@ fn push_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
         return 0.0;
     }
     c.safety * PUSH_SAFETY_WEIGHT
+}
+
+/// Safety below which a discard is dangerous to push with one step from
+/// tenpai: anything but a suji, a wall or one-chance tile, or an honour
+/// with two or more copies seen.
+const RISKY_PUSH_SAFETY: f64 = 0.45;
+
+/// Tenpai-making tiles left at which such a discard is still worth it.
+const RISKY_PUSH_ACCEPTANCE: u32 = 12;
+
+/// Whether the best discard of a pushing hand risks too much against a
+/// riichi: a dangerous tile that leaves the hand a step from tenpai with
+/// little to draw. [`judge_push`] weighs the hand alone, before it is known
+/// which tile the push would cost. The dealer keeps pushing.
+pub(crate) fn is_risky_push(ctx: &DiscardContext, best: &DiscardCandidate) -> bool {
+    let state = ctx.state;
+    let my_idx = CpuGameState::wind_to_index(state.my_seat_wind);
+    ctx.attacking
+        && ctx.config.level >= CpuLevel::Normal
+        && state.my_seat_wind != Wind::East
+        && best.shanten.as_i32() == 1
+        && best.safety < RISKY_PUSH_SAFETY
+        && best.acceptance_count < RISKY_PUSH_ACCEPTANCE
+        && (0..state.player_count()).any(|i| i != my_idx && state.player_riichi[i])
+        && ctx.config.applies(HeuristicGroup::RiskyPush)
 }
 
 /// Extra weight of hand value in discards while far behind (#430), on top
