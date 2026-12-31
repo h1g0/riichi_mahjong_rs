@@ -837,7 +837,8 @@ const RATED_FOLD_WEIGHT: f64 = 2000.0;
 /// at the cost of tenpai.
 ///
 /// Short of tenpai against a riichi, [`FIRM_FOLD_WEIGHT`] or
-/// [`RATED_FOLD_WEIGHT`] takes its place (normal+).
+/// [`RATED_FOLD_WEIGHT`] takes its place (normal+), the latter also for a
+/// tenpai that cannot win.
 ///
 /// #179 (strong): when folding at tenpai, or a step from it against melds
 /// alone, the weight drops to 150. A suji-sized safety difference (0.25 ->
@@ -864,7 +865,14 @@ fn defense_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
         && ctx.config.level >= CpuLevel::Normal
         && ctx.state.opponent_in_riichi()
         && ctx.config.applies(HeuristicGroup::FirmFold);
-    if firm {
+    // Under DealInRates few tiles are dangerous enough to give up a tenpai at
+    // the default weight, so a tenpai that cannot win folds like a hand short
+    // of tenpai (#426).
+    let dead_tenpai = shanten == 0
+        && ctx.config.level >= CpuLevel::Normal
+        && ctx.config.uses(HeuristicGroup::DealInRates)
+        && widest_winning_wait(ctx.state, &all_tiles, &melds).0 == 0;
+    if firm || dead_tenpai {
         weight = if ctx.config.applies(HeuristicGroup::DealInRates) {
             RATED_FOLD_WEIGHT
         } else {
@@ -874,14 +882,9 @@ fn defense_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
 
     if shanten <= 1 {
         // #179 (strong): mawashi play.
-        // Under DealInRates few tiles are dangerous enough to give up a
-        // tenpai at that weight, so a tenpai that cannot win keeps the full
-        // one (#426).
         if !firm
+            && !dead_tenpai
             && ctx.config.level >= CpuLevel::Strong
-            && !(shanten == 0
-                && ctx.config.applies(HeuristicGroup::DealInRates)
-                && widest_winning_wait(ctx.state, &all_tiles, &melds).0 == 0)
             && ctx.config.applies(HeuristicGroup::Mawashi)
         {
             weight = 150.0;
@@ -947,11 +950,15 @@ const PUSH_SAFETY_WEIGHT: f64 = 40.0;
 /// Folding already weighs safety heavily (#173); pushing used to ignore it,
 /// so an equally useful genbutsu lost to a dangerous tile, and flush signs
 /// changed nothing.
+///
+/// Safety can fall far below 0.0 under [`HeuristicGroup::DealInRates`], so it
+/// counts from 0.0 up here: whether a tile is too dangerous to push at all is
+/// for [`judge_push`] and [`is_risky_push`] to say.
 fn push_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
     if !ctx.attacking || !defense::any_threat(ctx.state, ctx.config) {
         return 0.0;
     }
-    c.safety * PUSH_SAFETY_WEIGHT
+    c.safety.max(0.0) * PUSH_SAFETY_WEIGHT
 }
 
 /// Safety below which a discard is dangerous to push with one step from

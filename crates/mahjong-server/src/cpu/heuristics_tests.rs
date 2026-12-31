@@ -3249,6 +3249,14 @@ fn test_push_safety_counts_only_while_pushing_into_a_threat() {
     let gain = push_safety_bonus(&ctx, &genbutsu) - push_safety_bonus(&ctx, &dangerous);
     assert!(gain > 0.0 && gain < 100.0, "gain {gain}");
 
+    // Nor with a safety far below 0.0 (PR #472 review).
+    let deadly = DiscardCandidate {
+        safety: -3.0,
+        ..make_candidate(Tile::M5)
+    };
+    let gain = push_safety_bonus(&ctx, &genbutsu) - push_safety_bonus(&ctx, &deadly);
+    assert!(gain > 0.0 && gain < 100.0, "gain {gain}");
+
     // Folding weighs safety elsewhere (#173).
     let folding = DiscardContext {
         attacking: false,

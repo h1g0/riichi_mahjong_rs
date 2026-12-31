@@ -2113,9 +2113,18 @@ fn thrown_tile(action: &Option<ClientAction>, drawn: u32) -> Option<u32> {
 
 /// Draws `drawn` with plenty of the wall left and returns the CPU's action.
 fn draw_mid_hand(client: &mut CpuClient, drawn: u32) -> Option<ClientAction> {
+    draw_with_left(client, drawn, 40)
+}
+
+/// Draws `drawn` with `remaining_tiles` left and returns the CPU's action.
+fn draw_with_left(
+    client: &mut CpuClient,
+    drawn: u32,
+    remaining_tiles: usize,
+) -> Option<ClientAction> {
     client.handle_event(&ServerEvent::TileDrawn {
         tile: Tile::new(drawn),
-        remaining_tiles: 40,
+        remaining_tiles,
         can_tsumo: false,
         can_riichi: false,
         is_furiten: false,
@@ -2191,6 +2200,46 @@ fn test_yakuless_open_tenpai_folds_against_riichi() {
     client.state.my_drawn = None;
     let action = draw_mid_hand(&mut client, Tile::M5);
     assert_eq!(thrown_tile(&action, Tile::M5), Some(Tile::Z4), "{action:?}");
+}
+
+#[test]
+fn test_yakuless_open_tenpai_folds_from_a_terminal_too() {
+    // PR #472 review: 9p, with no suji, is not dangerous enough by deal-in
+    // rates to outweigh a step at the fold weight of a tenpai, but a tenpai
+    // that cannot win (#426) is not worth keeping: genbutsu North goes.
+    for level in [CpuLevel::Normal, CpuLevel::Strong] {
+        let mut client = CpuClient::new(CpuConfig::new(level, CpuPersonality::Balanced));
+        client.handle_event(&game_started_event(
+            Wind::South,
+            types(&[
+                Tile::M1,
+                Tile::M2,
+                Tile::M3,
+                Tile::P4,
+                Tile::P5,
+                Tile::P6,
+                Tile::S2,
+                Tile::S3,
+                Tile::Z4,
+                Tile::Z4,
+            ]),
+        ));
+        client.state.dora_indicators = types(&[Tile::Z1]);
+        client.state.player_melds[1] =
+            vec![open_meld(MeldType::Chi, [Tile::S5, Tile::S6, Tile::S7])];
+        client.state.player_riichi[2] = true;
+        client.state.all_discards[2] =
+            types(&[Tile::M9, Tile::S9, Tile::Z1, Tile::Z2, Tile::Z3, Tile::Z4]);
+        client.state.my_drawn = Some(Tile::new(Tile::P9));
+        assert!(!client.should_attack(), "{level:?}");
+        client.state.my_drawn = None;
+        let action = draw_with_left(&mut client, Tile::P9, 44);
+        assert_eq!(
+            thrown_tile(&action, Tile::P9),
+            Some(Tile::Z4),
+            "{level:?} {action:?}"
+        );
+    }
 }
 
 #[test]
@@ -2289,6 +2338,53 @@ fn test_push_safety_never_costs_a_shanten_step() {
     let thrown = thrown_tile(&action, Tile::S9);
     assert!(thrown.is_some(), "{action:?}");
     assert_ne!(thrown, Some(Tile::M6), "{action:?}");
+}
+
+#[test]
+fn test_push_safety_never_breaks_a_tenpai() {
+    // PR #472 review: against this river 6p, a dora with no suji, has a
+    // safety far below 0.0 by deal-in rates. The push still keeps the live
+    // 1-4p tenpai instead of throwing genbutsu 1m.
+    for level in [CpuLevel::Normal, CpuLevel::Strong] {
+        let mut client = CpuClient::new(CpuConfig::new(level, CpuPersonality::Balanced));
+        client.handle_event(&game_started_event(
+            Wind::South,
+            types(&[
+                Tile::M1,
+                Tile::M2,
+                Tile::M3,
+                Tile::P2,
+                Tile::P3,
+                Tile::S6,
+                Tile::S7,
+                Tile::S8,
+                Tile::S9,
+                Tile::S9,
+            ]),
+        ));
+        client.state.dora_indicators = types(&[Tile::S8, Tile::P5]);
+        client.state.player_melds[1] = vec![open_meld(MeldType::Pon, [Tile::Z5; 3])];
+        client.state.player_riichi[2] = true;
+        client.state.all_discards[2] = types(&[
+            Tile::M1,
+            Tile::M4,
+            Tile::M5,
+            Tile::M6,
+            Tile::P5,
+            Tile::S4,
+            Tile::S5,
+            Tile::S6,
+        ]);
+        client.state.my_drawn = Some(Tile::new(Tile::P6));
+        assert!(client.should_attack(), "{level:?}");
+        client.state.my_drawn = None;
+        let action = draw_with_left(&mut client, Tile::P6, 24);
+        assert_eq!(
+            thrown_tile(&action, Tile::P6),
+            Some(Tile::P6),
+            "{level:?} {action:?}"
+        );
+    }
 }
 
 #[test]
