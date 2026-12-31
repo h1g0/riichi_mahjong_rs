@@ -2100,11 +2100,11 @@ fn test_judge_riichi_damaten_with_mangan() {
 // --- Damaten by score tier (#399) ---
 
 /// A non-yakuman damaten ron of `han` and `fu`.
-fn ron_estimate(han: u32, fu: u32) -> RonEstimate {
-    RonEstimate {
+fn ron_estimate(han: u32, fu: u32) -> WinEstimate {
+    WinEstimate {
         han,
         fu,
-        yakuman_ron: None,
+        yakuman: None,
     }
 }
 
@@ -2136,10 +2136,14 @@ fn test_riichi_adds_no_tier_follows_the_issue_table() {
         );
     }
 
-    let yakuman = RonEstimate {
+    let yakuman = WinEstimate {
         han: 13,
         fu: 40,
-        yakuman_ron: Some(32000),
+        yakuman: Some(YakumanPayments {
+            ron: 32000,
+            tsumo_double: 16000,
+            tsumo_single: 8000,
+        }),
     };
     assert!(riichi_adds_no_tier(&state, &yakuman));
 }
@@ -5588,4 +5592,149 @@ fn test_points_ahead_are_for_attacking_discards_near_tenpai_that_keep_the_shante
         let bonuses = points_ahead_bonuses(&attack_ctx(&two_steps, &config), &candidates);
         assert_eq!(bonuses.iter().any(|&bonus| bonus > 0.0), near);
     }
+}
+
+// --- Calls that lower the points to expect ---
+
+/// The 4s chi with 3-5s on a closed hand two steps from tenpai: it leaves All
+/// Simples and a red five, against a riichi with the 9m dora ahead.
+fn losing_chi(state: &CpuGameState, config: &CpuConfig) -> CallJudgement {
+    judge_chi(
+        &CallContext { state, config },
+        Tile::new(Tile::S4),
+        [Tile::new(Tile::S3), Tile::new(Tile::S5)],
+    )
+}
+
+fn losing_chi_state() -> CpuGameState {
+    let mut state = call_state_with_hand(tiles(&[
+        Tile::M6,
+        Tile::M7,
+        Tile::P3,
+        Tile::P4,
+        Tile::P6,
+        Tile::S3,
+        Tile::S4,
+        Tile::S5,
+        Tile::S5,
+        Tile::S6,
+        Tile::S6,
+        Tile::S7,
+        Tile::S7,
+    ]));
+    state.my_seat_wind = Wind::South;
+    state.dora_indicators = tiles(&[Tile::M8]);
+    state.scores = [25000; 4];
+    state.remaining_tiles = 40;
+    state
+}
+
+#[test]
+fn test_no_call_that_lowers_the_points_to_expect() {
+    let state = losing_chi_state();
+    for level in [CpuLevel::Normal, CpuLevel::Strong] {
+        let config = CpuConfig::new(level, CpuPersonality::Balanced);
+        assert_eq!(losing_chi(&state, &config), CallJudgement::Forbid);
+        let without = config.without_group(HeuristicGroup::WorthwhileCall);
+        assert_eq!(losing_chi(&state, &without), CallJudgement::Neutral);
+    }
+    let weak = CpuConfig::new(CpuLevel::Weak, CpuPersonality::Balanced);
+    assert_eq!(losing_chi(&state, &weak), CallJudgement::Neutral);
+}
+
+#[test]
+fn test_calls_whatever_the_points_where_any_win_will_do() {
+    // In the final hand, 2,500 behind third place any win climbs a place;
+    // 12,000 behind, the points matter again.
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let mut state = losing_chi_state();
+    state.total_rounds = 8;
+    state.round_number = 7;
+    state.scores = [26000, 23000, 25500, 25500];
+    assert_eq!(losing_chi(&state, &config), CallJudgement::Neutral);
+    state.scores = [40000, 12000, 24000, 24000];
+    assert_eq!(losing_chi(&state, &config), CallJudgement::Forbid);
+}
+
+#[test]
+fn test_value_honour_pons_ignore_the_points_to_expect() {
+    // A closed Pinfu hand with 9m dora ahead can expect more than White
+    // alone wins, but the value-honour pon stays encouraged.
+    let mut state = losing_chi_state();
+    state.my_hand = tiles(&[
+        Tile::M6,
+        Tile::M7,
+        Tile::P3,
+        Tile::P4,
+        Tile::P5,
+        Tile::P5,
+        Tile::P6,
+        Tile::P7,
+        Tile::S3,
+        Tile::S4,
+        Tile::S8,
+        Tile::Z5,
+        Tile::Z5,
+    ]);
+    let white = Tile::new(Tile::Z5);
+    let (hand, melds) = hand_after_pon(&state, white).expect("a White pair");
+    assert!(expected_points_after_call(&state, &hand, &melds) < expected_points(&state, 1));
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let ctx = CallContext {
+        state: &state,
+        config: &config,
+    };
+    assert_eq!(judge_pon(&ctx, white), CallJudgement::Encourage);
+}
+
+#[test]
+fn test_tsumo_points_add_up_every_payment() {
+    // PR #469 review. Riichi, Pinfu and Fully Concealed Hand on 4p: 700 and
+    // 1,300, or 1,300 from everyone for the dealer.
+    let pinfu = tiles(&[
+        Tile::M1,
+        Tile::M2,
+        Tile::M3,
+        Tile::M4,
+        Tile::M5,
+        Tile::M6,
+        Tile::P2,
+        Tile::P3,
+        Tile::S6,
+        Tile::S7,
+        Tile::S8,
+        Tile::S9,
+        Tile::S9,
+    ]);
+    // Three Great Dragons and a 1m head short of 5m: 8,000 and 16,000.
+    let dragons = tiles(&[
+        Tile::M1,
+        Tile::M1,
+        Tile::M4,
+        Tile::M6,
+        Tile::Z5,
+        Tile::Z5,
+        Tile::Z5,
+        Tile::Z6,
+        Tile::Z6,
+        Tile::Z6,
+        Tile::Z7,
+        Tile::Z7,
+        Tile::Z7,
+    ]);
+    let mut state = CpuGameState::new();
+    let points = |state: &CpuGameState, hand, wait| {
+        estimate_tsumo_points(state, hand, &[], wait, RiichiTiming::Later)
+    };
+    state.my_seat_wind = Wind::South;
+    assert_eq!(points(&state, &pinfu, Tile::P4), Some(2700));
+    assert_eq!(points(&state, &dragons, Tile::M5), Some(32000));
+    state.my_seat_wind = Wind::East;
+    assert_eq!(points(&state, &pinfu, Tile::P4), Some(3900));
+    assert_eq!(points(&state, &dragons, Tile::M5), Some(48000));
+    // One player fewer pays in a three-player game.
+    state.three_player = true;
+    assert_eq!(points(&state, &pinfu, Tile::P4), Some(2600));
+    state.my_seat_wind = Wind::South;
+    assert_eq!(points(&state, &pinfu, Tile::P4), Some(2000));
 }

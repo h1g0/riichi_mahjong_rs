@@ -26,7 +26,7 @@ use super::evaluator::{
     DiscardCandidate, count_acceptance, count_acceptance_by, count_dora,
     count_second_acceptance_by, estimate_hand_value, get_yakuhai_types, pei_dora_count,
 };
-use super::lookahead::Lookahead;
+use super::lookahead::{Lookahead, expected_points, expected_points_after_call};
 use super::state::CpuGameState;
 use super::yaku_route::yaku_aware_shanten;
 
@@ -162,6 +162,9 @@ heuristic_groups! {
     /// One or two steps from tenpai, weigh the points of the tenpais a
     /// discard leads to.
     PointsAhead,
+    /// One or two steps from tenpai, no call that lowers the points the hand
+    /// can expect to win.
+    WorthwhileCall,
     // The groups below are off by default; see `OFF_BY_DEFAULT`.
     /// Keep one safe tile until tenpai, for the first discard after a
     /// riichi (#400). Off by default.
@@ -1691,6 +1694,11 @@ pub fn judge_pon(ctx: &CallContext, called_tile: Tile) -> CallJudgement {
         return CallJudgement::Forbid;
     }
 
+    let yakuhai = is_yakuhai(
+        called_tile.get(),
+        ctx.state.my_seat_wind,
+        ctx.state.round_wind,
+    );
     if let Some((hand_after, melds_after)) = hand_after_pon(ctx.state, called_tile) {
         // #401: no call that rules out the aim; one that keeps a yaku aim
         // has its yaku prospect.
@@ -1741,14 +1749,19 @@ pub fn judge_pon(ctx: &CallContext, called_tile: Tile) -> CallJudgement {
         {
             return CallJudgement::Forbid;
         }
+
+        // The search is costly, so it runs last and only with the group on.
+        if ctx.config.level >= CpuLevel::Normal
+            && ctx.config.uses(HeuristicGroup::WorthwhileCall)
+            && !yakuhai
+            && is_losing_call(ctx.state, &hand_after, &melds_after)
+            && ctx.config.applies(HeuristicGroup::WorthwhileCall)
+        {
+            return CallJudgement::Forbid;
+        }
     }
 
-    if is_yakuhai(
-        called_tile.get(),
-        ctx.state.my_seat_wind,
-        ctx.state.round_wind,
-    ) && ctx.config.applies(HeuristicGroup::YakuhaiPon)
-    {
+    if yakuhai && ctx.config.applies(HeuristicGroup::YakuhaiPon) {
         return CallJudgement::Encourage;
     }
 
@@ -2075,6 +2088,22 @@ fn is_dead_call(ctx: &CallContext, hand_after: &[Tile], melds_after: &[Meld]) ->
         || acceptance_after_call(state, hand_after, melds_after) == 0
 }
 
+/// Whether a call one or two steps from tenpai leaves fewer points to expect
+/// than passing on it: it speeds the hand up, but gives up the riichi and
+/// often a yaku or the better shape.
+fn is_losing_call(state: &CpuGameState, hand_after: &[Tile], melds_after: &[Meld]) -> bool {
+    // Where any win settles the placement, its points do not matter.
+    if any_win_will_do(state) {
+        return false;
+    }
+    let melds = state.my_melds_for_analysis();
+    let shanten = calc_shanten_number(&Hand::new_with_melds(state.my_hand.clone(), melds, None));
+    let steps = shanten.as_i32();
+    (1..=2).contains(&steps)
+        && expected_points_after_call(state, hand_after, melds_after)
+            < expected_points(state, steps as usize)
+}
+
 /// #402: tiles left that advance the hand after a call, after its best
 /// discard. A discard that leaves tenpai counts only the waits with a copy
 /// left that carry a yaku, since the open hand can win on no other.
@@ -2219,6 +2248,15 @@ pub fn judge_chi(ctx: &CallContext, called_tile: Tile, hand_tiles: [Tile; 2]) ->
         if ctx.config.level >= CpuLevel::Normal
             && is_cheap_far_behind_call(ctx.state, &hand_after, &melds_after)
             && ctx.config.applies(HeuristicGroup::FarBehindValue)
+        {
+            return CallJudgement::Forbid;
+        }
+
+        // The search is costly, so it runs last and only with the group on.
+        if ctx.config.level >= CpuLevel::Normal
+            && ctx.config.uses(HeuristicGroup::WorthwhileCall)
+            && is_losing_call(ctx.state, &hand_after, &melds_after)
+            && ctx.config.applies(HeuristicGroup::WorthwhileCall)
         {
             return CallJudgement::Forbid;
         }
@@ -2626,7 +2664,7 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
         .map(|&t| 4u32.saturating_sub(visible[t as usize] as u32))
         .sum();
 
-    let estimates: Vec<Option<RonEstimate>> = waits
+    let estimates: Vec<Option<WinEstimate>> = waits
         .iter()
         .map(|&w| estimate_ron(ctx.state, &remaining, &melds, w, RiichiTiming::Never))
         .collect();
@@ -2741,7 +2779,7 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
 /// mangan or better that riichi's extra han would leave in its tier
 /// (#399): riichi then gains only through ura dora, ippatsu and the like,
 /// while five han would give up a sure haneman.
-fn damaten_for_value(ctx: &CallContext, estimates: &[Option<RonEstimate>]) -> bool {
+fn damaten_for_value(ctx: &CallContext, estimates: &[Option<WinEstimate>]) -> bool {
     let five_han = estimates
         .iter()
         .all(|ron| ron.as_ref().is_some_and(|ron| ron.han >= 5));
@@ -2772,17 +2810,17 @@ const MANGAN_BASE_POINTS: u32 = 2000;
 /// would not raise its base points (#399). Riichi adds no fu to a closed
 /// ron, so the fu stay. Base points rather than [`ScoreRank`] decide,
 /// since without mangan rounding up 4 han 40 fu is still a capped mangan.
-fn riichi_adds_no_tier(state: &CpuGameState, ron: &RonEstimate) -> bool {
+fn riichi_adds_no_tier(state: &CpuGameState, ron: &WinEstimate) -> bool {
     let damaten = ron_base_points(state, ron, ron.han);
     damaten >= MANGAN_BASE_POINTS && ron_base_points(state, ron, ron.han + 1) == damaten
 }
 
 /// Base points of `ron` counted at `han`, under the table's rules.
-fn ron_base_points(state: &CpuGameState, ron: &RonEstimate, han: u32) -> u32 {
+fn ron_base_points(state: &CpuGameState, ron: &WinEstimate, han: u32) -> u32 {
     let rank = determine_rank_with_rules(
         han,
         ron.fu,
-        ron.yakuman_ron.is_some(),
+        ron.yakuman.is_some(),
         state.counted_yakuman,
         state.kiriage_mangan,
     );
@@ -2962,32 +3000,69 @@ pub(crate) fn estimate_ron_points(
     riichi: RiichiTiming,
 ) -> Option<i32> {
     let ron = estimate_ron(state, remaining, melds, wait, riichi)?;
-    if let Some(points) = ron.yakuman_ron {
-        return Some(points as i32);
+    if let Some(yakuman) = ron.yakuman {
+        return Some(yakuman.ron as i32);
     }
-    let rank = determine_rank_with_rules(
-        ron.han,
-        ron.fu,
-        false,
-        state.counted_yakuman,
-        state.kiriage_mangan,
-    );
-    let base = calculate_base_points(ron.han, ron.fu, rank);
     let multiplier = if state.my_seat_wind == Wind::East {
         6
     } else {
         4
     };
-    Some(round_up_to_100(base * multiplier) as i32)
+    Some(round_up_to_100(ron.base_points(state) * multiplier) as i32)
 }
 
-/// Han (dora included) and fu of a hypothetical ron win.
-struct RonEstimate {
+/// The same for drawing `wait` ourselves: what all the others pay together,
+/// each their usual share in a three-player game too.
+pub(crate) fn estimate_tsumo_points(
+    state: &CpuGameState,
+    remaining: &[Tile],
+    melds: &[Meld],
+    wait: TileType,
+    riichi: RiichiTiming,
+) -> Option<i32> {
+    let tsumo = estimate_win(state, remaining, melds, wait, riichi, true)?;
+    let payment = |yakuman: fn(&YakumanPayments) -> u32, multiplier: u32| match &tsumo.yakuman {
+        Some(payments) => yakuman(payments),
+        None => round_up_to_100(tsumo.base_points(state) * multiplier),
+    };
+    let others = state.player_count() as u32 - 1;
+    let points = if state.my_seat_wind == Wind::East {
+        payment(|yakuman| yakuman.tsumo_double, 2) * others
+    } else {
+        payment(|yakuman| yakuman.tsumo_double, 2)
+            + payment(|yakuman| yakuman.tsumo_single, 1) * (others - 1)
+    };
+    Some(points as i32)
+}
+
+/// Han (dora included) and fu of a hypothetical win.
+struct WinEstimate {
     han: u32,
     fu: u32,
-    /// For a yakuman, core scoring's ron payment, which counts every
-    /// yakuman of a double or stacked one; the rank alone counts one.
-    yakuman_ron: Option<u32>,
+    yakuman: Option<YakumanPayments>,
+}
+
+/// Core scoring's payments for a yakuman, which count every yakuman of a
+/// double or stacked one; the rank alone counts one.
+struct YakumanPayments {
+    ron: u32,
+    /// Paid on a tsumo by the dealer, or by everyone to the dealer.
+    tsumo_double: u32,
+    /// Paid on a tsumo by each other player, to a non-dealer.
+    tsumo_single: u32,
+}
+
+impl WinEstimate {
+    fn base_points(&self, state: &CpuGameState) -> u32 {
+        let rank = determine_rank_with_rules(
+            self.han,
+            self.fu,
+            false,
+            state.counted_yakuman,
+            state.kiriage_mangan,
+        );
+        calculate_base_points(self.han, self.fu, rank)
+    }
 }
 
 /// When a hypothetical win declared its riichi.
@@ -3008,7 +3083,19 @@ fn estimate_ron(
     melds: &[Meld],
     wait: TileType,
     riichi: RiichiTiming,
-) -> Option<RonEstimate> {
+) -> Option<WinEstimate> {
+    estimate_win(state, remaining, melds, wait, riichi, false)
+}
+
+/// A hypothetical win on `wait`, by ron or, if `self_drawn`, by tsumo.
+fn estimate_win(
+    state: &CpuGameState,
+    remaining: &[Tile],
+    melds: &[Meld],
+    wait: TileType,
+    riichi: RiichiTiming,
+    self_drawn: bool,
+) -> Option<WinEstimate> {
     let win_tile = Tile::new(wait);
     let hand = Hand::new_with_melds(remaining.to_vec(), melds.to_vec(), Some(win_tile));
     let analyzer = HandAnalyzer::new(&hand).ok()?;
@@ -3017,7 +3104,7 @@ fn estimate_ron(
     }
 
     let mut status = Status::new();
-    status.is_self_drawn = false;
+    status.is_self_drawn = self_drawn;
     status.has_claimed_riichi = riichi != RiichiTiming::Never;
     status.is_double_riichi = riichi == RiichiTiming::Now && state.riichi_would_be_double();
     status.seat_wind = state.my_seat_wind;
@@ -3051,14 +3138,23 @@ fn estimate_ron(
         state,
     ) + pei_dora_count(state);
 
-    Some(RonEstimate {
+    let yakuman = if status.is_dealer {
+        YakumanPayments {
+            ron: result.dealer_ron,
+            tsumo_double: result.dealer_tsumo_all,
+            tsumo_single: 0,
+        }
+    } else {
+        YakumanPayments {
+            ron: result.non_dealer_ron,
+            tsumo_double: result.non_dealer_tsumo_dealer,
+            tsumo_single: result.non_dealer_tsumo_non_dealer,
+        }
+    };
+    Some(WinEstimate {
         han: result.han + dora,
         fu: result.fu,
-        yakuman_ron: (result.rank == ScoreRank::Yakuman).then_some(if status.is_dealer {
-            result.dealer_ron
-        } else {
-            result.non_dealer_ron
-        }),
+        yakuman: (result.rank == ScoreRank::Yakuman).then_some(yakuman),
     })
 }
 
@@ -3066,6 +3162,16 @@ fn estimate_ron(
 /// makes cheap calls to end the game (#429). With more, it stays closed
 /// and can defend (#188); measured, the cap did slightly better than none.
 const FINAL_LEADER_CALL_MAX_LEAD: i32 = 8000;
+
+/// #187, #429: in the final hand, whether a win that climbs a place, or any
+/// win while leading by a mangan or less, is all that counts.
+fn any_win_will_do(state: &CpuGameState) -> bool {
+    state.is_final_round()
+        && match state.gap_to_next_rank() {
+            Some(gap) => gap <= 3900,
+            None => state.lead_over_next() <= FINAL_LEADER_CALL_MAX_LEAD,
+        }
+}
 
 /// #165 (normal+): whether the call is cheap and distant.
 ///
@@ -3089,15 +3195,7 @@ fn is_cheap_distant_call(
         return false;
     }
 
-    // #187, #429: in the final hand, a win that climbs a place, or any
-    // win while leading by a mangan or less, is all that counts.
-    if state.is_final_round()
-        && match state.gap_to_next_rank() {
-            Some(gap) => gap <= 3900,
-            None => state.lead_over_next() <= FINAL_LEADER_CALL_MAX_LEAD,
-        }
-        && config.applies(HeuristicGroup::ScoreSituation)
-    {
+    if any_win_will_do(state) && config.applies(HeuristicGroup::ScoreSituation) {
         return false;
     }
 
