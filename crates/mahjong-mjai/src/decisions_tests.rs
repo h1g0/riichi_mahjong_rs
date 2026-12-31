@@ -3,6 +3,7 @@
 use std::sync::LazyLock;
 
 use mahjong_server::cpu::client::{CpuConfig, CpuLevel, CpuPersonality};
+use mahjong_server::cpu::heuristics::HeuristicGroup;
 use mahjong_server::table::GameSettings;
 use serde_json::Value;
 
@@ -18,7 +19,7 @@ const GROUPS: [&str; 4] = ["RouteLock", "YakuhaiPon", "NoYakuCall", "GoodShapeRi
 /// A game with plenty of what the tests below look for: eleven changed
 /// decisions, seven of them calls. Pick another when a change to the CPU's
 /// play makes one go missing.
-const SEED: u64 = 18;
+const SEED: u64 = 38;
 
 fn export() -> String {
     let variants = GROUPS.map(|name| Variant::parse(&cpu(), name).expect("a known group"));
@@ -134,8 +135,10 @@ fn a_seat_never_learns_what_others_hold() {
 fn a_nine_terminals_prompt_belongs_to_the_draw_before_it() {
     // #460 (PR #462 review): the server sends the draw again once the CPU
     // declines to abort the hand. `decision_export 1 9716 1 Kokushi RouteLock`
-    // wrote that as a second draw, with the discard compared twice.
-    let cpu = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    // wrote that as a second draw, with the discard compared twice. The group
+    // added since is off, so that the CPU plays the same game.
+    let cpu = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .without_group(HeuristicGroup::PointsAhead);
     let variants =
         ["Kokushi", "RouteLock"].map(|name| Variant::parse(&cpu, name).expect("a known group"));
     let seed = 9716u64.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 1;

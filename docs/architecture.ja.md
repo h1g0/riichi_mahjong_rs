@@ -180,6 +180,7 @@ let accepted: bool = driver.handle_action(seat, action);
 | [`client.rs`](../crates/mahjong-server/src/cpu/client.rs) | 席そのもの。`ServerEvent` を受け取り `ClientAction` を返します。`CpuConfig`、`CpuLevel`、`CpuPersonality` はここ。 |
 | [`state.rs`](../crates/mahjong-server/src/cpu/state.rs) | イベント列から組み立て直す `CpuGameState`。その席の人間が知り得る情報しか持ちません。これがこのクレートの「イカサマをしない」保証です。 |
 | [`evaluator.rs`](../crates/mahjong-server/src/cpu/evaluator.rs) | 打牌候補ごとの評価。打った後のシャンテン数、受け入れ、推定打点。 |
+| [`lookahead.rs`](../crates/mahjong-server/src/cpu/lookahead.rs) | 聴牌の 1〜2 手前の手が、これから何点あがれるか。有効なツモを先まで進め、行き着く聴牌の打点を合計します。 |
 | [`heuristics.rs`](../crates/mahjong-server/src/cpu/heuristics.rs) | 人間的な打牌のセオリーを、候補への加点・減点として表現します。各セオリーは `DISCARD_HEURISTICS` に登録された `DiscardHeuristic` で、CPU のレベルで有効なものだけが適用されます。分岐の山ではなくこのレジストリ方式にしていることが、レベル別の切り替えとセオリー単位のテストを可能にしています。また、各セオリーはいずれかの `HeuristicGroup` に属しており、`CpuConfig::without_group` でそのグループだけを外して効果を測れます。外した CPU より弱かったグループは `HeuristicGroup::OFF_BY_DEFAULT` に残してあり、`CpuConfig::with_group` で有効にしない限り使われません。 |
 | [`yaku_route.rs`](../crates/mahjong-server/src/cpu/yaku_route.rs) | 副露した手が、役のある聴牌まであと何手か。副露した手は立直で役を付けられないためです。 |
 | [`aim.rs`](../crates/mahjong-server/src/cpu/aim.rs) | 強い CPU が配牌から役を決めて狙うこと（`YakuAim`）と、七対子・国士無双を一度選んだら崩さないこと（`FormAim`）。どちらのグループも既定では無効です。あわせて、手がそれぞれの役まであと何手かを数えます。 |
