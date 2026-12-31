@@ -26,7 +26,7 @@ use super::evaluator::{
     DiscardCandidate, count_acceptance, count_acceptance_by, count_dora,
     count_second_acceptance_by, estimate_hand_value, get_yakuhai_types, pei_dora_count,
 };
-use super::lookahead::Lookahead;
+use super::lookahead::{Lookahead, expected_points, expected_points_after_call};
 use super::state::CpuGameState;
 use super::yaku_route::yaku_aware_shanten;
 
@@ -162,6 +162,9 @@ heuristic_groups! {
     /// One or two steps from tenpai, weigh the points of the tenpais a
     /// discard leads to.
     PointsAhead,
+    /// One or two steps from tenpai, no call that lowers the points the hand
+    /// can expect to win.
+    WorthwhileCall,
     // The groups below are off by default; see `OFF_BY_DEFAULT`.
     /// Keep one safe tile until tenpai, for the first discard after a
     /// riichi (#400). Off by default.
@@ -1691,6 +1694,11 @@ pub fn judge_pon(ctx: &CallContext, called_tile: Tile) -> CallJudgement {
         return CallJudgement::Forbid;
     }
 
+    let yakuhai = is_yakuhai(
+        called_tile.get(),
+        ctx.state.my_seat_wind,
+        ctx.state.round_wind,
+    );
     if let Some((hand_after, melds_after)) = hand_after_pon(ctx.state, called_tile) {
         // #401: no call that rules out the aim; one that keeps a yaku aim
         // has its yaku prospect.
@@ -1741,14 +1749,19 @@ pub fn judge_pon(ctx: &CallContext, called_tile: Tile) -> CallJudgement {
         {
             return CallJudgement::Forbid;
         }
+
+        // The search is costly, so it runs last and only with the group on.
+        if ctx.config.level >= CpuLevel::Normal
+            && ctx.config.uses(HeuristicGroup::WorthwhileCall)
+            && !yakuhai
+            && is_losing_call(ctx.state, &hand_after, &melds_after)
+            && ctx.config.applies(HeuristicGroup::WorthwhileCall)
+        {
+            return CallJudgement::Forbid;
+        }
     }
 
-    if is_yakuhai(
-        called_tile.get(),
-        ctx.state.my_seat_wind,
-        ctx.state.round_wind,
-    ) && ctx.config.applies(HeuristicGroup::YakuhaiPon)
-    {
+    if yakuhai && ctx.config.applies(HeuristicGroup::YakuhaiPon) {
         return CallJudgement::Encourage;
     }
 
@@ -2075,6 +2088,22 @@ fn is_dead_call(ctx: &CallContext, hand_after: &[Tile], melds_after: &[Meld]) ->
         || acceptance_after_call(state, hand_after, melds_after) == 0
 }
 
+/// Whether a call one or two steps from tenpai leaves fewer points to expect
+/// than passing on it: it speeds the hand up, but gives up the riichi and
+/// often a yaku or the better shape.
+fn is_losing_call(state: &CpuGameState, hand_after: &[Tile], melds_after: &[Meld]) -> bool {
+    // Where any win settles the placement, its points do not matter.
+    if any_win_will_do(state) {
+        return false;
+    }
+    let melds = state.my_melds_for_analysis();
+    let shanten = calc_shanten_number(&Hand::new_with_melds(state.my_hand.clone(), melds, None));
+    let steps = shanten.as_i32();
+    (1..=2).contains(&steps)
+        && expected_points_after_call(state, hand_after, melds_after)
+            < expected_points(state, steps as usize)
+}
+
 /// #402: tiles left that advance the hand after a call, after its best
 /// discard. A discard that leaves tenpai counts only the waits with a copy
 /// left that carry a yaku, since the open hand can win on no other.
@@ -2219,6 +2248,15 @@ pub fn judge_chi(ctx: &CallContext, called_tile: Tile, hand_tiles: [Tile; 2]) ->
         if ctx.config.level >= CpuLevel::Normal
             && is_cheap_far_behind_call(ctx.state, &hand_after, &melds_after)
             && ctx.config.applies(HeuristicGroup::FarBehindValue)
+        {
+            return CallJudgement::Forbid;
+        }
+
+        // The search is costly, so it runs last and only with the group on.
+        if ctx.config.level >= CpuLevel::Normal
+            && ctx.config.uses(HeuristicGroup::WorthwhileCall)
+            && is_losing_call(ctx.state, &hand_after, &melds_after)
+            && ctx.config.applies(HeuristicGroup::WorthwhileCall)
         {
             return CallJudgement::Forbid;
         }
@@ -3067,6 +3105,16 @@ fn estimate_ron(
 /// and can defend (#188); measured, the cap did slightly better than none.
 const FINAL_LEADER_CALL_MAX_LEAD: i32 = 8000;
 
+/// #187, #429: in the final hand, whether a win that climbs a place, or any
+/// win while leading by a mangan or less, is all that counts.
+fn any_win_will_do(state: &CpuGameState) -> bool {
+    state.is_final_round()
+        && match state.gap_to_next_rank() {
+            Some(gap) => gap <= 3900,
+            None => state.lead_over_next() <= FINAL_LEADER_CALL_MAX_LEAD,
+        }
+}
+
 /// #165 (normal+): whether the call is cheap and distant.
 ///
 /// A call that still leaves 2+ shanten with no value element (dora, red
@@ -3089,15 +3137,7 @@ fn is_cheap_distant_call(
         return false;
     }
 
-    // #187, #429: in the final hand, a win that climbs a place, or any
-    // win while leading by a mangan or less, is all that counts.
-    if state.is_final_round()
-        && match state.gap_to_next_rank() {
-            Some(gap) => gap <= 3900,
-            None => state.lead_over_next() <= FINAL_LEADER_CALL_MAX_LEAD,
-        }
-        && config.applies(HeuristicGroup::ScoreSituation)
-    {
+    if any_win_will_do(state) && config.applies(HeuristicGroup::ScoreSituation) {
         return false;
     }
 
