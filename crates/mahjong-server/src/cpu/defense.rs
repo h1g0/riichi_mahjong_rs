@@ -36,6 +36,34 @@ const HALF_SUJI_SAFETY: f64 = 0.3;
 /// (#416). Not zero: the reading can be wrong.
 const FLUSH_OFF_SUIT_WEIGHT: f64 = 0.3;
 
+/// Whether `config` rates tiles by [`deal_in_risk`]. Such reading is beyond
+/// common play, so only the strong level has it.
+pub(crate) fn uses_deal_in_rates(config: &CpuConfig) -> bool {
+    config.level >= CpuLevel::Strong && config.applies(HeuristicGroup::DealInRates)
+}
+
+/// Risk per chance of dealing in. A 4, 5 or 6 with no suji keeps the safety
+/// of 0.15 that [`safety_by_kind`] gives it with ten two-sided waits left, as
+/// is usual when folding.
+const RISK_PER_RATE: f64 = 6.8;
+
+/// Largest share of the waits on a tile behind a wall.
+const KABE_SHARE: f64 = 0.10;
+
+/// What is left of a tile's share of the waits on a one-chance tile.
+const ONE_CHANCE_FACTOR: f64 = 0.6;
+
+/// How much more a dora, its neighbour or a red five costs than another
+/// tile of its kind, in chance and points together.
+const DORA_FACTOR: f64 = 1.35;
+
+/// The same for a dora honour.
+const DORA_HONOUR_FACTOR: f64 = 4.0;
+
+/// Two-sided waits counted at least, since the last few are too rare to
+/// measure.
+const MIN_OPEN_WAITS: usize = 4;
+
 /// Threat assessment of one opponent.
 #[derive(Debug, Clone, Default)]
 pub struct Threat {
@@ -68,9 +96,11 @@ const KOKUSHI_SIGN_DISCARDS: usize = 8;
 /// Opening discards that must all be inside tiles for those signs.
 const KOKUSHI_SIGN_OPENING: usize = 6;
 
-/// Evaluates a tile's safety, 0.0 (most dangerous) to 1.0 (safest).
+/// Evaluates a tile's safety, 1.0 being the safest and 0.0 very dangerous.
 ///
-/// Takes the minimum safety against every opponent threat. With
+/// With [`HeuristicGroup::DealInRates`] (strong), adds up the risk of
+/// dealing in to each opponent threat, which can take it below 0.0.
+/// Otherwise takes the minimum safety against every threat. With
 /// heuristics off, only riichi players count as threats (the legacy
 /// behaviour). Late in the hand, with [`HeuristicGroup::LatentThreat`]
 /// and no threat shown, every opponent counts as a weak one (#408).
@@ -78,9 +108,11 @@ pub fn evaluate_safety(tile: Tile, state: &CpuGameState, config: &CpuConfig) -> 
     let my_idx = CpuGameState::wind_to_index(state.my_seat_wind);
     let strict =
         || config.level >= CpuLevel::Normal && config.applies(HeuristicGroup::ReadingDetail);
+    let rates = uses_deal_in_rates(config);
     let opponents = (0..state.player_count()).filter(|&i| i != my_idx);
 
     let mut min_safety = 1.0f64;
+    let mut total_risk = 0.0;
     let mut any_threat = false;
 
     for i in opponents.clone() {
@@ -100,8 +132,13 @@ pub fn evaluate_safety(tile: Tile, state: &CpuGameState, config: &CpuConfig) -> 
             Wind::from_index(i),
             &threat,
             strict(),
+            rates,
         );
         min_safety = min_safety.min(safety);
+        total_risk += 1.0 - safety;
+    }
+    if any_threat && rates {
+        return 1.0 - total_risk;
     }
 
     if !any_threat
@@ -120,6 +157,7 @@ pub fn evaluate_safety(tile: Tile, state: &CpuGameState, config: &CpuConfig) -> 
                 Wind::from_index(i),
                 &latent,
                 strict(),
+                rates,
             );
             min_safety = min_safety.min(safety);
         }
@@ -329,13 +367,15 @@ fn evaluate_safety_against_player(
         state.my_seat_wind,
         &threat,
         false,
+        false,
     )
 }
 
 /// Evaluates a tile's safety against one threat.
 ///
 /// `strict` enables the normal-and-up extras: one-chance (#175) and
-/// live value honours / dora neighbours (#177).
+/// live value honours / dora neighbours (#177). `rates` judges the tile by
+/// how often such tiles deal in instead.
 fn evaluate_safety_against_threat(
     tile: Tile,
     opponent_discards: &[Tile],
@@ -343,6 +383,7 @@ fn evaluate_safety_against_threat(
     opponent_seat_wind: Wind,
     threat: &Threat,
     strict: bool,
+    rates: bool,
 ) -> f64 {
     let tt = tile.get();
 
@@ -375,6 +416,49 @@ fn evaluate_safety_against_threat(
     }
 
     let visible_counts = state.visible_tile_counts();
+    let mut base = if rates {
+        1.0 - deal_in_risk(tile, opponent_discards, state, &visible_counts)
+    } else {
+        safety_by_kind(
+            tile,
+            opponent_discards,
+            state,
+            &visible_counts,
+            opponent_seat_wind,
+            strict,
+        )
+    };
+
+    // #181: the flush suit and honours get more dangerous, and the other
+    // suits, which a flush cannot use, much less so (#416).
+    let mut weight = threat.weight;
+    if let Some(suit) = threat.flush_suit {
+        if tt >= 27 || (tt / 9) as usize == suit {
+            base = base.max(0.0) * 0.5;
+        } else {
+            weight *= FLUSH_OFF_SUIT_WEIGHT;
+        }
+    }
+
+    // Scale by threat weight: weaker threats discount the danger.
+    if weight >= 1.0 {
+        base
+    } else {
+        1.0 - (1.0 - base) * weight
+    }
+}
+
+/// Safety of a tile that is not genbutsu, as a rough order of the kinds.
+/// [`deal_in_risk`] takes its place for the strong level.
+fn safety_by_kind(
+    tile: Tile,
+    opponent_discards: &[Tile],
+    state: &CpuGameState,
+    visible_counts: &[u8; 34],
+    opponent_seat_wind: Wind,
+    strict: bool,
+) -> f64 {
+    let tt = tile.get();
     let mut base: f64;
 
     if tt >= 27 {
@@ -397,7 +481,7 @@ fn evaluate_safety_against_threat(
         }
     } else if is_suji(tt, opponent_discards) {
         base = 0.75;
-    } else if is_kabe(tt, &visible_counts) {
+    } else if is_kabe(tt, visible_counts) {
         base = 0.7;
     } else {
         // Terminals are safer than inside tiles.
@@ -411,7 +495,7 @@ fn evaluate_safety_against_threat(
         };
 
         // #175 (normal+): one-chance tiles lean safe.
-        if strict && is_one_chance(tt, &visible_counts) {
+        if strict && is_one_chance(tt, visible_counts) {
             base = base.max(0.5);
         }
     }
@@ -422,24 +506,78 @@ fn evaluate_safety_against_threat(
     if strict && is_dora_or_neighbor(tt, state) && (tt < 27 || visible_counts[tt as usize] < 3) {
         base = (base - 0.08).max(0.05);
     }
+    base
+}
 
-    // #181: the flush suit and honours get more dangerous, and the other
-    // suits, which a flush cannot use, much less so (#416).
-    let mut weight = threat.weight;
-    if let Some(suit) = threat.flush_suit {
-        if tt >= 27 || (tt / 9) as usize == suit {
-            base *= 0.5;
-        } else {
-            weight *= FLUSH_OFF_SUIT_WEIGHT;
+/// Risk of a tile that is not genbutsu, where 0.0 is none and 1.0 a chance
+/// of about 15% of dealing in for an average hand.
+///
+/// `share` is what the tile's kind has of the riichi hands' waits. They
+/// spread over the two-sided waits not yet ruled out, so the fewer of those
+/// are left, the more dangerous every tile is: a 4, 5 or 6 with no suji
+/// dealt in on 8% of discards with 16 left and on 22% with four or five.
+///
+/// The shares are the measured rates times the waits left, from every tile
+/// that a strong CPU could discard against one riichi in 600 East-South
+/// self-play games (521,000 tiles).
+fn deal_in_risk(
+    tile: Tile,
+    safe_tiles: &[Tile],
+    state: &CpuGameState,
+    visible_counts: &[u8; 34],
+) -> f64 {
+    let tt = tile.get();
+    let passed = |t: TileType| safe_tiles.iter().any(|d| d.get() == t);
+
+    let mut share = if tt >= 27 {
+        match visible_counts[tt as usize] {
+            4 => 0.0,
+            3 => 0.04,
+            2 => 0.10,
+            _ => 0.22,
         }
+    } else {
+        let open_sides = suji_partners(tt).filter(|&t| !passed(t)).count();
+        let share: f64 = match (tt % 9, open_sides) {
+            (0 | 8, 0) => 0.06, // 1, 9
+            (0 | 8, _) => 0.65,
+            (1 | 7, 0) => 0.27, // 2, 8
+            (1 | 7, _) => 0.88,
+            (2 | 6, 0) => 0.46, // 3, 7
+            (2 | 6, _) => 1.02,
+            (_, 0) => 0.32, // 4, 5, 6
+            (_, 1) => 0.75,
+            _ => 1.27,
+        };
+        if is_kabe(tt, visible_counts) {
+            share.min(KABE_SHARE)
+        } else if is_one_chance(tt, visible_counts) {
+            share * ONE_CHANCE_FACTOR
+        } else {
+            share
+        }
+    };
+
+    // Dora are waited on more often, and cost more.
+    if tile.is_red_dora() || is_dora_or_neighbor(tt, state) {
+        share *= if tt >= 27 {
+            DORA_HONOUR_FACTOR
+        } else {
+            DORA_FACTOR
+        };
     }
 
-    // Scale by threat weight: weaker threats discount the danger.
-    if weight >= 1.0 {
-        base
+    // Three-player games have no two-sided waits in characters.
+    let first = if state.three_player {
+        Tile::P1
     } else {
-        1.0 - (1.0 - base) * weight
-    }
+        Tile::M1
+    };
+    let open_waits = (first..Tile::Z1)
+        .filter(|&t| t % 9 <= 5 && !passed(t) && !passed(t + 3))
+        .count()
+        .max(MIN_OPEN_WAITS);
+    RISK_PER_RATE * share / open_waits as f64
 }
 
 /// Whether the tile is the dora or adjacent to it in the same suit.
@@ -608,6 +746,11 @@ mod tests {
 
     fn test_config() -> CpuConfig {
         CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+    }
+
+    /// Strong, which rates tiles by how often they deal in.
+    fn rated_config() -> CpuConfig {
+        CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
     }
 
     fn tiles(types: &[TileType]) -> Vec<Tile> {
@@ -1029,6 +1172,102 @@ mod tests {
         let near_dora = evaluate_safety(Tile::new(Tile::M5), &state, &config);
         let plain = evaluate_safety(Tile::new(Tile::S5), &state, &config);
         assert!(near_dora < plain);
+    }
+
+    /// East facing a South riichi with `river` discarded.
+    fn against_riichi(river: &[TileType]) -> CpuGameState {
+        let mut state = CpuGameState::new();
+        state.my_seat_wind = Wind::East;
+        state.player_riichi[1] = true;
+        state.all_discards[1] = tiles(river);
+        state
+    }
+
+    fn safety_of(state: &CpuGameState, tile: TileType) -> f64 {
+        evaluate_safety(Tile::new(tile), state, &rated_config())
+    }
+
+    #[test]
+    fn test_a_suji_terminal_is_safer_than_other_suji() {
+        // Against one riichi a suji 1 or 9 dealt in on 0.6% of discards, a
+        // suji 3 or 7 on 6.6%. The rough order rates them alike.
+        let state = against_riichi(&[Tile::M4, Tile::P1, Tile::P7]);
+        let (one, seven, four) = (Tile::M1, Tile::M7, Tile::P4);
+        assert!(safety_of(&state, one) > safety_of(&state, four));
+        assert!(safety_of(&state, four) > safety_of(&state, seven));
+        let rough = |t| evaluate_safety(Tile::new(t), &state, &test_config());
+        assert_eq!(rough(one), rough(seven));
+    }
+
+    #[test]
+    fn test_honours_are_safer_than_the_rough_order_rates_them() {
+        // An honour with one copy seen, our own, dealt in on 2.4% of
+        // discards, and on 1.1% with two; a 9 with no suji on 6.5%.
+        let mut state = against_riichi(&[Tile::M4]);
+        state.my_hand = tiles(&[Tile::Z2, Tile::Z3]);
+        let live = safety_of(&state, Tile::Z2);
+        assert!(live > safety_of(&state, Tile::P9));
+        assert!(live > safety_of(&state, Tile::M7));
+        state.all_discards[2] = tiles(&[Tile::Z2]);
+        assert!(safety_of(&state, Tile::Z2) > live);
+        // The last copy of a kind cannot deal in.
+        state.all_discards[2] = tiles(&[Tile::Z2; 3]);
+        assert_eq!(safety_of(&state, Tile::Z2), 1.0);
+    }
+
+    #[test]
+    fn test_danger_rises_as_two_sided_waits_are_ruled_out() {
+        // Neither river gives 5p a suji, but the later one leaves fewer
+        // two-sided waits.
+        let early = against_riichi(&[Tile::Z1]);
+        let late = against_riichi(&[Tile::M4, Tile::M5, Tile::M6, Tile::S4, Tile::S5]);
+        assert!(safety_of(&late, Tile::P5) < safety_of(&early, Tile::P5) - 0.3);
+
+        // Eight waits left: 1.27 / 8 is a 16% chance.
+        let risk = 1.0 - safety_of(&late, Tile::P5);
+        assert!((risk - RISK_PER_RATE * 1.27 / 8.0).abs() < 1e-9, "{risk}");
+    }
+
+    #[test]
+    fn test_three_player_games_have_no_two_sided_waits_in_characters() {
+        let four_players = against_riichi(&[]);
+        let mut three_players = four_players.clone();
+        three_players.three_player = true;
+        let risk = |state: &CpuGameState| 1.0 - safety_of(state, Tile::P5);
+        assert!((risk(&three_players) - risk(&four_players) * 1.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_risks_of_several_riichis_add_up() {
+        let mut state = against_riichi(&[Tile::P5]);
+        state.all_discards[2] = tiles(&[Tile::P5]);
+        let one = 1.0 - safety_of(&state, Tile::M5);
+        state.player_riichi[2] = true;
+        let two = 1.0 - safety_of(&state, Tile::M5);
+        assert!((two - 2.0 * one).abs() < 1e-9, "{one} {two}");
+        assert_eq!(safety_of(&state, Tile::P5), 1.0);
+    }
+
+    #[test]
+    fn test_deal_in_rates_count_dora_honours() {
+        let mut state = against_riichi(&[Tile::M4]);
+        let plain = safety_of(&state, Tile::Z2);
+        state.dora_indicators = tiles(&[Tile::Z1]);
+        assert!(safety_of(&state, Tile::Z2) < plain);
+    }
+
+    #[test]
+    fn test_only_strong_uses_deal_in_rates() {
+        let state = against_riichi(&[Tile::M4]);
+        for (level, rated) in [
+            (CpuLevel::Weak, false),
+            (CpuLevel::Normal, false),
+            (CpuLevel::Strong, true),
+        ] {
+            let config = CpuConfig::new(level, CpuPersonality::Balanced);
+            let safety = |t| evaluate_safety(Tile::new(t), &state, &config);
+            assert_eq!(safety(Tile::M1) > safety(Tile::M7), rated, "{level:?}");
+        }
     }
 
     #[test]

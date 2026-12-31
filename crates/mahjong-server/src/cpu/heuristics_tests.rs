@@ -1609,8 +1609,17 @@ fn test_a_fold_short_of_tenpai_weighs_safety_more() {
 
     for level in [CpuLevel::Normal, CpuLevel::Strong] {
         let config = CpuConfig::new(level, CpuPersonality::Balanced);
-        assert_eq!(weight(&one_step, &config), 400.0, "{level:?}");
-        assert_eq!(weight(&far, &config), 400.0, "{level:?}");
+        let rough = config.clone().without_group(HeuristicGroup::DealInRates);
+        assert_eq!(weight(&one_step, &rough), 400.0, "{level:?}");
+        assert_eq!(weight(&far, &rough), 400.0, "{level:?}");
+        // The strong level's deal-in rates need a larger weight.
+        let own = if level == CpuLevel::Strong {
+            2000.0
+        } else {
+            400.0
+        };
+        assert_eq!(weight(&one_step, &config), own, "{level:?}");
+        assert_eq!(weight(&far, &config), own, "{level:?}");
     }
     let weak = CpuConfig::new(CpuLevel::Weak, CpuPersonality::Balanced);
     assert_eq!(weight(&one_step, &weak), 300.0);
@@ -3244,6 +3253,14 @@ fn test_push_safety_counts_only_while_pushing_into_a_threat() {
     state.player_riichi[2] = true;
     let ctx = attack_ctx(&state, &config);
     let gain = push_safety_bonus(&ctx, &genbutsu) - push_safety_bonus(&ctx, &dangerous);
+    assert!(gain > 0.0 && gain < 100.0, "gain {gain}");
+
+    // Nor with a safety far below 0.0 (PR #472 review).
+    let deadly = DiscardCandidate {
+        safety: -3.0,
+        ..make_candidate(Tile::M5)
+    };
+    let gain = push_safety_bonus(&ctx, &genbutsu) - push_safety_bonus(&ctx, &deadly);
     assert!(gain > 0.0 && gain < 100.0, "gain {gain}");
 
     // Folding weighs safety elsewhere (#173).
