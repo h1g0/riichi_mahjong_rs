@@ -20,7 +20,9 @@ use mahjong_core::tile::{Tile, TileType, Wind, dora_indicator_to_dora_in};
 use mahjong_core::winning_hand::name::Form;
 
 use super::aim::{aimed_form, call_keeps_aim, yaku_aim_penalty};
-use super::client::{ChaseRiichiStyle, CpuConfig, CpuLevel, YakuCallStyle, is_yakuhai};
+use super::client::{
+    ChaseRiichiStyle, CpuConfig, CpuLevel, CpuPersonality, YakuCallStyle, is_yakuhai,
+};
 use super::defense::{self, ORPHAN_TYPES};
 use super::evaluator::{
     DiscardCandidate, count_acceptance, count_acceptance_by, count_dora,
@@ -167,7 +169,8 @@ heuristic_groups! {
     /// can expect to win.
     WorthwhileCall,
     /// Three or more steps from tenpai, no call but the pon of a value
-    /// honour; against a riichi, none from two steps.
+    /// honour, unless the personality is speedy; against a riichi, none from
+    /// two steps, whatever the personality.
     DistantCall,
     /// When folding against a riichi short of tenpai, weigh safety over any
     /// shape that a discard keeps.
@@ -1736,8 +1739,8 @@ pub enum CallJudgement {
 ///   the stricter #157/#164 conditions from normal up;
 /// - suppress cheap distant calls (#165, normal+): no yaku-less 2+
 ///   shanten calls (the dealer is exempt);
-/// - no call far from tenpai (normal+), but for a value honour with no one
-///   in riichi;
+/// - no call far from tenpai (normal+), but for a value honour or a speedy
+///   CPU with no one in riichi;
 /// - pon value-honour pairs early (#163, weak+), whatever the
 ///   personality.
 ///
@@ -1808,7 +1811,7 @@ pub fn judge_pon(ctx: &CallContext, called_tile: Tile) -> CallJudgement {
         }
 
         if ctx.config.level >= CpuLevel::Normal
-            && is_distant_call(ctx.state, yakuhai)
+            && is_distant_call(ctx, yakuhai)
             && ctx.config.applies(HeuristicGroup::DistantCall)
         {
             return CallJudgement::Forbid;
@@ -2162,9 +2165,13 @@ fn steps_before_call(state: &CpuGameState) -> i32 {
 /// safe tiles it gives up, dora or not. The pon of a value honour (`yakuhai`)
 /// secures a yaku, but not even that is worth it against a riichi, which
 /// leaves no time for the steps that remain.
-fn is_distant_call(state: &CpuGameState, yakuhai: bool) -> bool {
-    let steps = steps_before_call(state);
-    (steps >= 3 && !yakuhai) || (steps >= 2 && state.opponent_in_riichi())
+///
+/// A speedy CPU calls early all the same while no one is in riichi. That is
+/// its style, not its best play.
+fn is_distant_call(ctx: &CallContext, yakuhai: bool) -> bool {
+    let steps = steps_before_call(ctx.state);
+    let calls_early = yakuhai || ctx.config.personality == CpuPersonality::Speedy;
+    (steps >= 3 && !calls_early) || (steps >= 2 && ctx.state.opponent_in_riichi())
 }
 
 /// Whether a call one or two steps from tenpai leaves fewer points to expect
@@ -2330,7 +2337,7 @@ pub fn judge_chi(ctx: &CallContext, called_tile: Tile, hand_tiles: [Tile; 2]) ->
         }
 
         if ctx.config.level >= CpuLevel::Normal
-            && is_distant_call(ctx.state, false)
+            && is_distant_call(ctx, false)
             && ctx.config.applies(HeuristicGroup::DistantCall)
         {
             return CallJudgement::Forbid;

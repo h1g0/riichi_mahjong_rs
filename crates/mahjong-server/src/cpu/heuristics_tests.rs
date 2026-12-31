@@ -5,7 +5,7 @@ use mahjong_core::hand::Hand;
 use mahjong_core::hand_info::hand_analyzer::calc_shanten_number;
 use mahjong_core::tile::Tile;
 
-use crate::cpu::client::{CpuPersonality, group_bit, take_applied_groups};
+use crate::cpu::client::{group_bit, take_applied_groups};
 use crate::cpu::evaluator::{evaluate_discards, select_best_discard};
 
 fn make_candidate(tile_type: u32) -> DiscardCandidate {
@@ -5777,6 +5777,12 @@ fn test_no_call_far_from_tenpai() {
             assert_eq!(judge(&threatened, &config), riichi, "{steps}, {level:?}");
             let without = config.without_group(HeuristicGroup::DistantCall);
             assert_eq!(judge(&threatened, &without), [Neutral, Encourage]);
+
+            // A speedy CPU keeps its early calls, but not against a riichi.
+            let speedy = CpuConfig::new(level, CpuPersonality::Speedy)
+                .without_group(HeuristicGroup::WorthwhileCall);
+            assert_eq!(judge(&state, &speedy), [Neutral, Encourage], "{steps}");
+            assert_eq!(judge(&threatened, &speedy), riichi, "{steps}, {level:?}");
         }
         let weak = CpuConfig::new(CpuLevel::Weak, CpuPersonality::Balanced);
         assert_eq!(judge(&threatened, &weak), [Neutral, Encourage]);
