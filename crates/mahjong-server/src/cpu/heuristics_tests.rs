@@ -5,7 +5,7 @@ use mahjong_core::hand::Hand;
 use mahjong_core::hand_info::hand_analyzer::calc_shanten_number;
 use mahjong_core::tile::Tile;
 
-use crate::cpu::client::{CpuPersonality, group_bit, take_applied_groups};
+use crate::cpu::client::{group_bit, take_applied_groups};
 use crate::cpu::evaluator::{evaluate_discards, select_best_discard};
 
 fn make_candidate(tile_type: u32) -> DiscardCandidate {
@@ -3408,7 +3408,9 @@ fn test_cheap_call_allowed_for_the_final_round_leader() {
         Tile::S4,
         Tile::S9,
     ]);
-    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    // DistantCall refuses the chi whatever the scores.
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .without_group(HeuristicGroup::DistantCall);
     let judge = |round_number: usize, scores: [i32; 4]| {
         let mut state = CpuGameState::new();
         state.my_seat_wind = Wind::South;
@@ -5718,6 +5720,73 @@ fn test_value_honour_pons_ignore_the_points_to_expect() {
         config: &config,
     };
     assert_eq!(judge_pon(&ctx, white), CallJudgement::Encourage);
+}
+
+// --- Calls far from tenpai ---
+
+/// 23m 4577p 2s and two Whites, with 7p dora, and the four tiles `rest`: a
+/// 4m chi with the 23m or a White pon brings the hand closer to tenpai.
+fn dora_and_white(rest: [u32; 4]) -> CpuGameState {
+    let mut state = CpuGameState::new();
+    state.my_hand = tiles(&[
+        Tile::M2,
+        Tile::M3,
+        Tile::P4,
+        Tile::P5,
+        Tile::P7,
+        Tile::P7,
+        Tile::Z5,
+        Tile::Z5,
+        Tile::S2,
+    ]);
+    state.my_hand.extend(tiles(&rest));
+    state.my_seat_wind = Wind::South;
+    state.dora_indicators = tiles(&[Tile::P6]);
+    state.scores = [25000; 4];
+    state.remaining_tiles = 40;
+    state
+}
+
+#[test]
+fn test_no_call_far_from_tenpai() {
+    let judge = |state: &CpuGameState, config: &CpuConfig| {
+        let ctx = CallContext { state, config };
+        let with = [Tile::new(Tile::M2), Tile::new(Tile::M3)];
+        [
+            judge_chi(&ctx, Tile::new(Tile::M4), with),
+            judge_pon(&ctx, Tile::new(Tile::Z5)),
+        ]
+    };
+    use CallJudgement::{Encourage, Forbid, Neutral};
+    let three_steps = dora_and_white([Tile::S3, Tile::S5, Tile::S6, Tile::S9]);
+    let two_steps = dora_and_white([Tile::S3, Tile::S5, Tile::S6, Tile::S7]);
+    let one_step = dora_and_white([Tile::S5, Tile::S5, Tile::P6, Tile::S5]);
+    for (state, steps, quiet, riichi) in [
+        (three_steps, 3, [Forbid, Encourage], [Forbid, Forbid]),
+        (two_steps, 2, [Neutral, Encourage], [Forbid, Forbid]),
+        (one_step, 1, [Neutral, Encourage], [Neutral, Encourage]),
+    ] {
+        assert_eq!(steps_before_call(&state), steps);
+        let mut threatened = state.clone();
+        threatened.player_riichi[2] = true;
+        for level in [CpuLevel::Normal, CpuLevel::Strong] {
+            // The points to expect have a say of their own.
+            let config = CpuConfig::new(level, CpuPersonality::Balanced)
+                .without_group(HeuristicGroup::WorthwhileCall);
+            assert_eq!(judge(&state, &config), quiet, "{steps}, {level:?}");
+            assert_eq!(judge(&threatened, &config), riichi, "{steps}, {level:?}");
+            let without = config.without_group(HeuristicGroup::DistantCall);
+            assert_eq!(judge(&threatened, &without), [Neutral, Encourage]);
+
+            // A speedy CPU keeps its early calls, against a riichi too.
+            let speedy = CpuConfig::new(level, CpuPersonality::Speedy)
+                .without_group(HeuristicGroup::WorthwhileCall);
+            assert_eq!(judge(&state, &speedy), [Neutral, Encourage], "{steps}");
+            assert_eq!(judge(&threatened, &speedy), [Neutral, Encourage], "{steps}");
+        }
+        let weak = CpuConfig::new(CpuLevel::Weak, CpuPersonality::Balanced);
+        assert_eq!(judge(&threatened, &weak), [Neutral, Encourage]);
+    }
 }
 
 #[test]

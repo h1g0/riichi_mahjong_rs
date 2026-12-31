@@ -1566,8 +1566,9 @@ fn test_cheap_distant_chi_suppressed() {
     let action = client.handle_event(&chi_call_event(Tile::M4, [Tile::M2, Tile::M3]));
     assert!(matches!(action, Some(ClientAction::Pass)));
 
-    // Two dora give a value prospect: call.
-    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    // Two dora give a value prospect: call, if DistantCall lets it.
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+        .without_group(HeuristicGroup::DistantCall);
     let mut client = CpuClient::new(config);
     client.handle_event(&ServerEvent::GameStarted {
         seat_wind: Wind::South,
