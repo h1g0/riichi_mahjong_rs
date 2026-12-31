@@ -692,9 +692,10 @@ const TWO_STEP_SECOND_ACCEPTANCE_WEIGHT: f64 = 0.05;
 /// order of the hand decided.
 ///
 /// Only discards that keep the hand's shanten: the others are a whole step
-/// behind. No adjustment while defending, where safety must win.
+/// behind. No adjustment while defending, where safety must win, nor without
+/// a draw of our own left (see [`last_discard_safety_bonus`]).
 fn second_acceptance_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
-    if !ctx.attacking {
+    if !ctx.attacking || !ctx.state.has_draw_after_this() {
         return 0.0;
     }
     let melds = ctx.state.my_melds_for_analysis();
