@@ -2670,6 +2670,100 @@ fn test_cheap_one_shanten_does_not_throw_a_live_tile_into_riichi() {
     }
 }
 
+/// West's hand one step from tenpai on 2s and 8s, before drawing 5p.
+const NARROW_ONE_SHANTEN: [u32; 13] = [
+    Tile::M3,
+    Tile::M7,
+    Tile::M8,
+    Tile::M9,
+    Tile::P1,
+    Tile::P2,
+    Tile::P3,
+    Tile::P8,
+    Tile::P8,
+    Tile::S1,
+    Tile::S3,
+    Tile::S7,
+    Tile::S9,
+];
+
+/// `config` holding [`NARROW_ONE_SHANTEN`] in `seat`, when the player across
+/// is in riichi with 9m, 1s and `safe` in the river.
+fn narrow_against_riichi(config: &CpuConfig, seat: Wind, dora: bool, safe: u32) -> CpuClient {
+    let mut client = CpuClient::new(config.clone());
+    client.handle_event(&game_started_event(seat, types(&NARROW_ONE_SHANTEN)));
+    let across = (CpuGameState::wind_to_index(seat) + 2) % 4;
+    client.state.player_riichi[across] = true;
+    client.state.all_discards[across] = types(&[Tile::Z4, Tile::M9, Tile::S1, safe]);
+    // 7p shown makes the 8p pair dora.
+    let indicator = if dora { Tile::P7 } else { Tile::Z1 };
+    client.state.dora_indicators = types(&[indicator]);
+    client
+}
+
+/// What the CPU discards after drawing 5p.
+fn discard_with_5p(mut client: CpuClient) -> u32 {
+    let action = draw_mid_hand(&mut client, Tile::P5);
+    thrown_tile(&action, Tile::P5).expect("a discard")
+}
+
+#[test]
+fn test_no_dangerous_push_for_a_narrow_shape() {
+    // Two dora are worth pushing (#411), but not a live 3m or 5p for eight
+    // tiles that make tenpai. 9m and 1s are genbutsu.
+    let folds = |config: &CpuConfig, seat, scores| {
+        let mut client = narrow_against_riichi(config, seat, true, Tile::P9);
+        client.state.scores = scores;
+        [Tile::M9, Tile::S1].contains(&discard_with_5p(client))
+    };
+    let even = [25000; 4];
+    for level in [CpuLevel::Normal, CpuLevel::Strong] {
+        let config = CpuConfig::new(level, CpuPersonality::Balanced);
+        assert!(folds(&config, Wind::West, even), "{level:?}");
+        let without = config.clone().without_group(HeuristicGroup::RiskyPush);
+        assert!(!folds(&without, Wind::West, even), "{level:?}");
+
+        // The dealer keeps pushing, and so does last place (PR #470 review),
+        // unless it is shared.
+        assert!(!folds(&config, Wind::East, even), "{level:?}");
+        let last = [35000, 28000, 12000, 25000];
+        assert!(!folds(&config, Wind::West, last), "{level:?}");
+        let shared = [35000, 41000, 12000, 12000];
+        assert!(folds(&config, Wind::West, shared), "{level:?}");
+    }
+}
+
+#[test]
+fn test_a_fold_short_of_tenpai_prefers_genbutsu_to_suji() {
+    // Without value the hand folds (#411). 3m is a suji of 6m: it keeps the
+    // hand a step from tenpai, but only 9m and 1s are certain to be safe.
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let discard = |config: &CpuConfig| {
+        discard_with_5p(narrow_against_riichi(config, Wind::West, false, Tile::M6))
+    };
+    assert!([Tile::M9, Tile::S1].contains(&discard(&config)));
+    let without = config.clone().without_group(HeuristicGroup::FirmFold);
+    assert_eq!(discard(&without), Tile::M3);
+}
+
+#[test]
+fn test_a_fold_against_melds_alone_keeps_the_shape() {
+    // PR #470 review: East has three pons but no riichi, so the hand folds
+    // with a 3m that keeps it a step from tenpai.
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let mut client = narrow_against_riichi(&config, Wind::West, false, Tile::P9);
+    client.state.player_riichi[0] = false;
+    client.state.player_melds[0] = [Tile::M2, Tile::M4, Tile::S5]
+        .map(|kind| Meld {
+            tiles: types(&[kind; 3]),
+            category: MeldType::Pon,
+            from: MeldFrom::Unknown,
+            called_tile: Some(Tile::new(kind)),
+        })
+        .to_vec();
+    assert_eq!(discard_with_5p(client), Tile::M3);
+}
+
 // --- Call styles (#403) ---
 
 fn offered(config: CpuConfig, hand: &[u32], tile: u32) -> CpuClient {

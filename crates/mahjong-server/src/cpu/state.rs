@@ -456,6 +456,20 @@ impl CpuGameState {
         self.active_scores().iter().all(|&s| s >= my)
     }
 
+    /// Whether we are in last place alone, so not at the equal scores of the
+    /// start.
+    pub fn is_sole_last(&self) -> bool {
+        let my = self.my_score();
+        let my_idx = Self::wind_to_index(self.my_seat_wind);
+        (0..self.player_count()).all(|i| i == my_idx || self.scores[i] > my)
+    }
+
+    /// Whether another player has declared riichi.
+    pub fn opponent_in_riichi(&self) -> bool {
+        let my_idx = Self::wind_to_index(self.my_seat_wind);
+        (0..self.player_count()).any(|i| i != my_idx && self.player_riichi[i])
+    }
+
     /// Points behind first place; zero when leading.
     pub fn gap_to_leader(&self) -> i32 {
         let my = self.my_score();
@@ -1234,6 +1248,7 @@ mod tests {
 
         state.scores = [45000, 33000, 37000, 0];
         assert!(state.is_last());
+        assert!(state.is_sole_last());
         assert!(!state.is_top());
         assert_eq!(state.gap_to_next_rank(), Some(4000));
         assert_eq!(state.gap_to_leader(), 12000);
@@ -1241,6 +1256,10 @@ mod tests {
         state.scores = [45000, 37000, 33000, 0];
         assert!(!state.is_last());
         assert!(!state.is_top());
+
+        state.scores = [45000, 35000, 35000, 0];
+        assert!(state.is_last());
+        assert!(!state.is_sole_last());
 
         state.scores = [33000, 45000, 37000, 0];
         assert!(state.is_top());

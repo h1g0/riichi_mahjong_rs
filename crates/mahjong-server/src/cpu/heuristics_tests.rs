@@ -1550,7 +1550,7 @@ fn test_judge_push_neutral_without_threats() {
 
 #[test]
 fn test_mawashi_reduces_safety_weight_when_close() {
-    // #179: Strong lowers the safety weight when folding at tenpai/1-shanten.
+    // #179: Strong lowers the safety weight when folding at tenpai.
     let mut candidate = make_candidate(Tile::M5);
     candidate.safety = 1.0;
 
@@ -1575,11 +1575,23 @@ fn test_mawashi_reduces_safety_weight_when_close() {
         attacking: false,
     };
     assert_eq!(defense_safety_bonus(&defending, &candidate), 300.0);
+}
 
-    // Even Strong folds fully when the hand is far (weight 300).
-    let mut far_state = CpuGameState::new();
-    far_state.remaining_tiles = 40;
-    far_state.my_hand = tiles(&[
+#[test]
+fn test_a_fold_short_of_tenpai_weighs_safety_more() {
+    let mut candidate = make_candidate(Tile::M5);
+    candidate.safety = 1.0;
+    let weight = |state: &CpuGameState, config: &CpuConfig| {
+        let defending = DiscardContext {
+            state,
+            config,
+            attacking: false,
+        };
+        defense_safety_bonus(&defending, &candidate)
+    };
+    let one_step = one_shanten_state(&WIDE_ONE_SHANTEN, Wind::West);
+    let mut far = one_step.clone();
+    far.my_hand = tiles(&[
         Tile::M1,
         Tile::M4,
         Tile::M7,
@@ -1594,13 +1606,34 @@ fn test_mawashi_reduces_safety_weight_when_close() {
         Tile::Z3,
         Tile::Z4,
     ]);
-    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
-    let defending = DiscardContext {
-        state: &far_state,
-        config: &config,
-        attacking: false,
-    };
-    assert_eq!(defense_safety_bonus(&defending, &candidate), 300.0);
+
+    for level in [CpuLevel::Normal, CpuLevel::Strong] {
+        let config = CpuConfig::new(level, CpuPersonality::Balanced);
+        assert_eq!(weight(&one_step, &config), 400.0, "{level:?}");
+        assert_eq!(weight(&far, &config), 400.0, "{level:?}");
+    }
+    let weak = CpuConfig::new(CpuLevel::Weak, CpuPersonality::Balanced);
+    assert_eq!(weight(&one_step, &weak), 300.0);
+
+    // Without the group, Strong plays mawashi one step from tenpai too.
+    let without = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .without_group(HeuristicGroup::FirmFold);
+    assert_eq!(weight(&one_step, &without), 150.0);
+    assert_eq!(weight(&far, &without), 300.0);
+
+    // Against melds alone nothing changes (PR #470 review).
+    let mut quiet = one_step.clone();
+    quiet.player_riichi = [false; 4];
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let normal = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    assert_eq!(weight(&quiet, &strong), 150.0);
+    assert_eq!(weight(&quiet, &normal), 300.0);
+
+    // Near the exhaustive draw, a formal tenpai is still worth chasing
+    // (#184).
+    let mut late = one_step.clone();
+    late.remaining_tiles = 6;
+    assert_eq!(weight(&late, &normal), 150.0);
 }
 
 #[test]
