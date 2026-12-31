@@ -2816,20 +2816,22 @@ fn test_no_dangerous_push_for_a_narrow_shape() {
         [Tile::M9, Tile::S1].contains(&discard_with_5p(client))
     };
     let even = [25000; 4];
-    for level in [CpuLevel::Normal, CpuLevel::Strong] {
-        let config = CpuConfig::new(level, CpuPersonality::Balanced);
-        assert!(folds(&config, Wind::West, even), "{level:?}");
-        let without = config.clone().without_group(HeuristicGroup::RiskyPush);
-        assert!(!folds(&without, Wind::West, even), "{level:?}");
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    assert!(folds(&config, Wind::West, even));
+    let without = config.clone().without_group(HeuristicGroup::RiskyPush);
+    assert!(!folds(&without, Wind::West, even));
 
-        // The dealer keeps pushing, and so does last place (PR #470 review),
-        // unless it is shared.
-        assert!(!folds(&config, Wind::East, even), "{level:?}");
-        let last = [35000, 28000, 12000, 25000];
-        assert!(!folds(&config, Wind::West, last), "{level:?}");
-        let shared = [35000, 41000, 12000, 12000];
-        assert!(folds(&config, Wind::West, shared), "{level:?}");
-    }
+    // The dealer keeps pushing, and so does last place (PR #470 review),
+    // unless it is shared.
+    assert!(!folds(&config, Wind::East, even));
+    let last = [35000, 28000, 12000, 25000];
+    assert!(!folds(&config, Wind::West, last));
+    let shared = [35000, 41000, 12000, 12000];
+    assert!(folds(&config, Wind::West, shared));
+
+    // Below strong, two dora are worth it.
+    let normal = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    assert!(!folds(&normal, Wind::West, even));
 }
 
 #[test]

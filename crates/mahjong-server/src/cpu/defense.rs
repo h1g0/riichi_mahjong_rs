@@ -7,7 +7,7 @@
 use mahjong_core::hand_info::meld::Meld;
 use mahjong_core::tile::{Tile, TileType, Wind, dora_indicator_to_dora_in};
 
-use super::client::{CpuConfig, CpuLevel, is_yakuhai};
+use super::client::{CpuConfig, is_yakuhai};
 use super::heuristics::HeuristicGroup;
 use super::state::CpuGameState;
 
@@ -35,12 +35,6 @@ const HALF_SUJI_SAFETY: f64 = 0.3;
 /// Share of a flush suspect's threat left on suits outside the flush
 /// (#416). Not zero: the reading can be wrong.
 const FLUSH_OFF_SUIT_WEIGHT: f64 = 0.3;
-
-/// Whether `config` rates tiles by [`deal_in_risk`]. Such reading is beyond
-/// common play, so only the strong level has it.
-pub(crate) fn uses_deal_in_rates(config: &CpuConfig) -> bool {
-    config.level >= CpuLevel::Strong && config.applies(HeuristicGroup::DealInRates)
-}
 
 /// Risk per chance of dealing in. A 4, 5 or 6 with no suji keeps the safety
 /// of 0.15 that [`safety_by_kind`] gives it with ten two-sided waits left, as
@@ -106,9 +100,8 @@ const KOKUSHI_SIGN_OPENING: usize = 6;
 /// and no threat shown, every opponent counts as a weak one (#408).
 pub fn evaluate_safety(tile: Tile, state: &CpuGameState, config: &CpuConfig) -> f64 {
     let my_idx = CpuGameState::wind_to_index(state.my_seat_wind);
-    let strict =
-        || config.level >= CpuLevel::Normal && config.applies(HeuristicGroup::ReadingDetail);
-    let rates = uses_deal_in_rates(config);
+    let strict = || config.applies(HeuristicGroup::ReadingDetail);
+    let rates = config.applies(HeuristicGroup::DealInRates);
     let opponents = (0..state.player_count()).filter(|&i| i != my_idx);
 
     let mut min_safety = 1.0f64;
@@ -168,14 +161,15 @@ pub fn evaluate_safety(tile: Tile, state: &CpuGameState, config: &CpuConfig) -> 
 
 /// Assesses one opponent's threat; `None` when they pose none.
 ///
-/// - A riichi player is always a full threat (weight 1.0).
-/// - #180 (weak+): three or more melds means likely tenpai.
-/// - #181 (normal+): two or more melds in a single suit plus honours
-///   suggests a flush.
-/// - #182 (weak+): two dragon kinds / two wind kinds melded suggests
-///   a yakuman.
-/// - #182 (normal+): a closed hand discarding only inside tiles through
-///   the opening suggests Thirteen Orphans (or a chanta-family hand).
+/// A riichi player is always a full threat (weight 1.0). The other signs
+/// need [`HeuristicGroup::ThreatMelds`]:
+///
+/// - #180: three or more melds means likely tenpai.
+/// - #181: two or more melds in a single suit plus honours suggests a
+///   flush.
+/// - #182: two dragon kinds / two wind kinds melded suggests a yakuman.
+/// - #182: a closed hand discarding only inside tiles through the opening
+///   suggests Thirteen Orphans (or a chanta-family hand).
 pub(crate) fn assess_threat(
     state: &CpuGameState,
     idx: usize,
@@ -196,7 +190,7 @@ pub(crate) fn assess_threat(
         threat.weight = 0.7;
     }
 
-    // #182: yakuman signs (weak and up).
+    // #182: yakuman signs.
     let dragon_kinds = melds
         .iter()
         .filter(|m| {
@@ -222,7 +216,7 @@ pub(crate) fn assess_threat(
         threat.weight = threat.weight.max(0.6);
     }
 
-    // #182 extension: Thirteen Orphans signs (normal and up).
+    // #182 extension: Thirteen Orphans signs.
     // The hand is closed-only and produces a discard pool of unneeded
     // inside tiles. Surplus orphan copies may still be discarded, so the
     // orphan count in the pool cannot prove the chase abandoned; the alarm
@@ -240,7 +234,7 @@ pub(crate) fn assess_threat(
     // tenpais behind it; this raises it 518 times and keeps all 23.
     // Over 2,000 duplicate hanchan pairs it placed 0.021 ± 0.009 better and
     // scored 255 ± 113 points a game more than the looser sign.
-    if config.level >= CpuLevel::Normal && melds.is_empty() {
+    if melds.is_empty() {
         let discards = &state.all_discards[idx];
         if discards.len() >= KOKUSHI_SIGN_DISCARDS {
             let early_orphan = discards
@@ -257,11 +251,8 @@ pub(crate) fn assess_threat(
         }
     }
 
-    // #181: flush signs (normal and up), read from melds and discards
-    // (#416).
-    if config.level >= CpuLevel::Normal
-        && let Some(suit) = flush_suit_sign(melds, &state.all_discards[idx])
-    {
+    // #181: flush signs, read from melds and discards (#416).
+    if let Some(suit) = flush_suit_sign(melds, &state.all_discards[idx]) {
         threat.flush_suit = Some(suit);
         threat.weight = threat.weight.max(0.6);
     }
@@ -741,7 +732,7 @@ mod tests {
     use mahjong_core::hand_info::meld::{Meld, MeldFrom, MeldType};
     use mahjong_core::tile::{Tile, Wind};
 
-    use crate::cpu::client::CpuPersonality;
+    use crate::cpu::client::{CpuLevel, CpuPersonality};
     use crate::protocol::ServerEvent;
 
     fn test_config() -> CpuConfig {
@@ -833,7 +824,7 @@ mod tests {
         let threat = assess_threat(&state, 1, &test_config()).expect("flush signs");
         assert_eq!(threat.flush_suit, Some(1)); // circles
 
-        // The weak level ignores flush signs.
+        // The weak level reads no signs.
         let config = CpuConfig::new(CpuLevel::Weak, CpuPersonality::Balanced);
         assert!(assess_threat(&state, 1, &config).is_none());
     }
@@ -843,9 +834,11 @@ mod tests {
         let mut state = CpuGameState::new();
         state.player_melds[1] = vec![pon_meld(Tile::Z5), pon_meld(Tile::Z6)];
 
-        let config = CpuConfig::new(CpuLevel::Weak, CpuPersonality::Balanced);
+        let config = test_config();
         let threat = assess_threat(&state, 1, &config).expect("dragon signs");
         assert!(threat.dragon_alert);
+        let weak = CpuConfig::new(CpuLevel::Weak, CpuPersonality::Balanced);
+        assert!(assess_threat(&state, 1, &weak).is_none());
 
         let mut state = CpuGameState::new();
         state.player_melds[2] = vec![pon_meld(Tile::Z1), pon_meld(Tile::Z2)];
