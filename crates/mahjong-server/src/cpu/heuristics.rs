@@ -106,8 +106,8 @@ heuristic_groups! {
     /// One-chance, live value honours and dora neighbours in tile safety
     /// (#175, #177).
     ReadingDetail,
-    /// Keep a near-tenpai hand moving while discarding safely (#179); with
-    /// [`HeuristicGroup::FirmFold`], a tenpai only.
+    /// Keep a near-tenpai hand moving while discarding safely (#179); where
+    /// [`HeuristicGroup::FirmFold`] applies, a tenpai only.
     Mawashi,
     /// Never discard a dangerous tile as the last discard (#186).
     LastDiscard,
@@ -166,8 +166,8 @@ heuristic_groups! {
     /// One or two steps from tenpai, no call that lowers the points the hand
     /// can expect to win.
     WorthwhileCall,
-    /// When folding short of tenpai, weigh safety over any shape that a
-    /// discard keeps.
+    /// When folding against a riichi short of tenpai, weigh safety over any
+    /// shape that a discard keeps.
     FirmFold,
     /// One step from tenpai against a riichi, fold rather than push a
     /// dangerous tile for a narrow shape.
@@ -809,9 +809,10 @@ pub fn points_ahead_bonuses(ctx: &DiscardContext, candidates: &[DiscardCandidate
     }
 }
 
-/// Weight of safety when folding short of tenpai. A suji is worth a shanten
-/// step less than a genbutsu: a hand that will not push has little use for
-/// its shape.
+/// Weight of safety when folding short of tenpai against a riichi. A suji is
+/// worth a shanten step less than a genbutsu: a hand that will not push has
+/// little use for its shape. Against melds alone the shape is worth more, since
+/// the threat may be none.
 const FIRM_FOLD_WEIGHT: f64 = 400.0;
 
 /// #173/#174/#176: when defending, safety dominates (full fold).
@@ -821,15 +822,16 @@ const FIRM_FOLD_WEIGHT: f64 = 400.0;
 /// Weight 300 equals three shanten steps, so genbutsu is discarded even
 /// at the cost of tenpai.
 ///
-/// Short of tenpai, [`FIRM_FOLD_WEIGHT`] takes its place (normal+).
+/// Short of tenpai against a riichi, [`FIRM_FOLD_WEIGHT`] takes its place
+/// (normal+).
 ///
-/// #179 (strong): when folding at tenpai the weight drops to 150. A
-/// suji-sized safety difference (0.25 -> 37.5 points) can then no longer
-/// beat one shanten step (100), so instead of wrecking the shape with
-/// genbutsu the CPU plays safe-ish tiles (suji, honours) and keeps the
-/// tenpai - "mawashi" play. The gap to an off-suji inside tile (0.85 ->
-/// 127.5) still exceeds a shanten step, so the shape is never protected by
-/// pushing a dangerous tile.
+/// #179 (strong): when folding at tenpai, or a step from it against melds
+/// alone, the weight drops to 150. A suji-sized safety difference (0.25 ->
+/// 37.5 points) can then no longer beat one shanten step (100), so instead
+/// of wrecking the shape with genbutsu the CPU plays safe-ish tiles (suji,
+/// honours) and keeps the shape - "mawashi" play. The gap to an off-suji
+/// inside tile (0.85 -> 127.5) still exceeds a shanten step, so the shape is
+/// never protected by pushing a dangerous tile.
 fn defense_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
     if ctx.attacking {
         return 0.0;
@@ -845,6 +847,7 @@ fn defense_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
     let shanten = calc_shanten_number(&hand).as_i32();
     let firm = shanten >= 1
         && ctx.config.level >= CpuLevel::Normal
+        && ctx.state.opponent_in_riichi()
         && ctx.config.applies(HeuristicGroup::FirmFold);
     if firm {
         weight = FIRM_FOLD_WEIGHT;
@@ -937,17 +940,18 @@ const RISKY_PUSH_ACCEPTANCE: u32 = 12;
 /// Whether the best discard of a pushing hand risks too much against a
 /// riichi: a dangerous tile that leaves the hand a step from tenpai with
 /// little to draw. [`judge_push`] weighs the hand alone, before it is known
-/// which tile the push would cost. The dealer keeps pushing.
+/// which tile the push would cost. The dealer keeps pushing, and so does a
+/// player alone in last place, who has little to lose.
 pub(crate) fn is_risky_push(ctx: &DiscardContext, best: &DiscardCandidate) -> bool {
     let state = ctx.state;
-    let my_idx = CpuGameState::wind_to_index(state.my_seat_wind);
     ctx.attacking
         && ctx.config.level >= CpuLevel::Normal
         && state.my_seat_wind != Wind::East
         && best.shanten.as_i32() == 1
         && best.safety < RISKY_PUSH_SAFETY
         && best.acceptance_count < RISKY_PUSH_ACCEPTANCE
-        && (0..state.player_count()).any(|i| i != my_idx && state.player_riichi[i])
+        && state.opponent_in_riichi()
+        && !state.is_sole_last()
         && ctx.config.applies(HeuristicGroup::RiskyPush)
 }
 
@@ -2733,13 +2737,7 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
         return RiichiJudgement::Declare;
     }
 
-    let my_idx = CpuGameState::wind_to_index(ctx.state.my_seat_wind);
-    let opponent_riichi = ctx
-        .state
-        .player_riichi
-        .iter()
-        .enumerate()
-        .any(|(i, &r)| i != my_idx && r);
+    let opponent_riichi = ctx.state.opponent_in_riichi();
 
     // #453: after an opponent's riichi, a chasing-riichi style alone
     // decides. A wait with every copy in sight cannot be won on, so only
@@ -2899,17 +2897,12 @@ fn chase_riichi(
     good_shape: bool,
     mangan: impl Fn() -> bool,
 ) -> RiichiJudgement {
-    let sole_last = || {
-        let my = state.my_score();
-        let my_idx = CpuGameState::wind_to_index(state.my_seat_wind);
-        (0..state.player_count()).all(|i| i == my_idx || state.scores[i] > my)
-    };
     let declare = match style {
         ChaseRiichiStyle::Always => true,
         ChaseRiichiStyle::Damaten => false,
         ChaseRiichiStyle::Mangan => mangan(),
         ChaseRiichiStyle::NotTop => state.lead_over_next() <= 0,
-        ChaseRiichiStyle::Last => sole_last(),
+        ChaseRiichiStyle::Last => state.is_sole_last(),
         ChaseRiichiStyle::GoodShape => good_shape,
         ChaseRiichiStyle::GoodShapeOrMangan => good_shape || mangan(),
     };

@@ -1621,11 +1621,18 @@ fn test_a_fold_short_of_tenpai_weighs_safety_more() {
     assert_eq!(weight(&one_step, &without), 150.0);
     assert_eq!(weight(&far, &without), 300.0);
 
+    // Against melds alone nothing changes (PR #470 review).
+    let mut quiet = one_step.clone();
+    quiet.player_riichi = [false; 4];
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let normal = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    assert_eq!(weight(&quiet, &strong), 150.0);
+    assert_eq!(weight(&quiet, &normal), 300.0);
+
     // Near the exhaustive draw, a formal tenpai is still worth chasing
     // (#184).
     let mut late = one_step.clone();
     late.remaining_tiles = 6;
-    let normal = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
     assert_eq!(weight(&late, &normal), 150.0);
 }
 
