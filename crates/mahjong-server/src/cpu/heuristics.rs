@@ -23,8 +23,8 @@ use super::aim::{aimed_form, call_keeps_aim, yaku_aim_penalty};
 use super::client::{ChaseRiichiStyle, CpuConfig, CpuLevel, YakuCallStyle, is_yakuhai};
 use super::defense::{self, ORPHAN_TYPES};
 use super::evaluator::{
-    DiscardCandidate, count_acceptance, count_acceptance_by, count_dora, estimate_hand_value,
-    get_yakuhai_types, pei_dora_count,
+    DiscardCandidate, count_acceptance, count_acceptance_by, count_dora,
+    count_second_acceptance_by, estimate_hand_value, get_yakuhai_types, pei_dora_count,
 };
 use super::state::CpuGameState;
 use super::yaku_route::yaku_aware_shanten;
@@ -155,6 +155,9 @@ heuristic_groups! {
     /// Two steps from tenpai or closer, weigh the tiles a discard can draw
     /// over the shape and pair preferences.
     NearTenpaiAcceptance,
+    /// One or two steps from tenpai, weigh how many tiles the hand can draw
+    /// after the next one that advances it.
+    SecondAcceptance,
     // The groups below are off by default; see `OFF_BY_DEFAULT`.
     /// Keep one safe tile until tenpai, for the first discard after a
     /// riichi (#400). Off by default.
@@ -394,6 +397,13 @@ pub const DISCARD_HEURISTICS: &[DiscardHeuristic] = &[
         min_level: CpuLevel::Normal,
         group: HeuristicGroup::NearTenpaiAcceptance,
         apply: near_tenpai_acceptance_bonus,
+    },
+    // Near tenpai, look one more draw ahead (normal+).
+    DiscardHeuristic {
+        name: "second-acceptance",
+        min_level: CpuLevel::Normal,
+        group: HeuristicGroup::SecondAcceptance,
+        apply: second_acceptance_bonus,
     },
     // #186: never discard dangerously on the final discard (normal+).
     DiscardHeuristic {
@@ -661,6 +671,64 @@ fn near_tenpai_acceptance_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f
         return 0.0;
     }
     f64::from(tiles) * NEAR_TENPAI_ACCEPTANCE_WEIGHT
+}
+
+/// Added for each pair of a tile that advances the hand and a tile that
+/// advances it again (see [`count_second_acceptance_by`]), one step from
+/// tenpai. Two steps out there are several times as many pairs, so each
+/// counts for less.
+///
+/// In East-South games (2,000 duplicate pairs on each of two seeds) these
+/// placed 0.051 ± 0.011 better and scored 822 ± 144 points a game more than
+/// no bonus. On the first seed, weights up to four times as large gained
+/// about as much.
+const ONE_STEP_SECOND_ACCEPTANCE_WEIGHT: f64 = 0.2;
+/// See [`ONE_STEP_SECOND_ACCEPTANCE_WEIGHT`].
+const TWO_STEP_SECOND_ACCEPTANCE_WEIGHT: f64 = 0.05;
+
+/// Near tenpai, a discard is worth more when the draws it waits for leave a
+/// wide hand too. The acceptance alone counts a draw that makes a closed
+/// wait as much as one that makes a two-sided wait, and where it ties, the
+/// order of the hand decided.
+///
+/// Only discards that keep the hand's shanten: the others are a whole step
+/// behind. No adjustment while defending, where safety must win, nor without
+/// a draw of our own left (see [`last_discard_safety_bonus`]).
+fn second_acceptance_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
+    if !ctx.attacking || !ctx.state.has_draw_after_this() {
+        return 0.0;
+    }
+    let melds = ctx.state.my_melds_for_analysis();
+    // Where RouteAcceptance counts along the route, so does this.
+    let route = (ctx.config.uses(HeuristicGroup::RouteAcceptance)
+        && ctx.config.uses(HeuristicGroup::RouteLock)
+        && melds.is_empty())
+    .then(|| locked_route(ctx))
+    .flatten();
+    let shanten_of = |hand: &Hand| match route {
+        Some((route, _)) => shanten_along(hand, route),
+        None => calc_shanten_number(hand),
+    };
+    let shanten_with =
+        |tiles: &[Tile]| shanten_of(&Hand::new_with_melds(tiles.to_vec(), melds.clone(), None));
+
+    let Some(remaining) = tiles_after_discard(ctx.state, c.tile) else {
+        return 0.0;
+    };
+    let shanten = shanten_with(&remaining);
+    let weight = match shanten.as_i32() {
+        1 => ONE_STEP_SECOND_ACCEPTANCE_WEIGHT,
+        2 => TWO_STEP_SECOND_ACCEPTANCE_WEIGHT,
+        _ => return 0.0,
+    };
+    let mut tiles = remaining.clone();
+    tiles.push(c.tile);
+    if shanten_with(&tiles) < shanten {
+        return 0.0;
+    }
+    let visible = ctx.state.visible_tile_counts();
+    let pairs = count_second_acceptance_by(&remaining, &melds, &visible, shanten, shanten_of);
+    f64::from(pairs) * weight
 }
 
 /// #173/#174/#176: when defending, safety dominates (full fold).

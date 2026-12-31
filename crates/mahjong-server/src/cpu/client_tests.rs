@@ -2044,6 +2044,63 @@ fn test_last_discard_plays_genbutsu_without_a_draw_left() {
     }
 }
 
+#[test]
+fn test_last_discard_one_step_from_tenpai_ignores_draws_that_cannot_come() {
+    // PR #467 review: no riichi and one step from tenpai, so the CPU still
+    // attacks without a draw of its own left. 9s keeps the hand that close,
+    // but no draw will come and neither discard is tenpai: the safer 3m goes.
+    let hand = [
+        Tile::M1,
+        Tile::M2,
+        Tile::M3,
+        Tile::P1,
+        Tile::P2,
+        Tile::P3,
+        Tile::P8,
+        Tile::P8,
+        Tile::S1,
+        Tile::S2,
+        Tile::S5,
+        Tile::S6,
+        Tile::S9,
+    ];
+    for remaining_tiles in [3, 0] {
+        let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+        let mut client = CpuClient::new(config);
+        client.handle_event(&ServerEvent::GameStarted {
+            seat_wind: Wind::South,
+            hand: types(&hand),
+            scores: [25000; 4],
+            round_wind: Wind::East,
+            dora_indicators: vec![Tile::new(Tile::Z4)],
+            round_number: 0,
+            total_rounds: 4,
+            honba: 0,
+            riichi_sticks: 0,
+            three_player: false,
+            nuki_dora: false,
+        });
+        client.state.all_discards = [
+            types(&[Tile::M6]),
+            types(&[Tile::S8, Tile::S8]),
+            types(&[Tile::S8, Tile::M6, Tile::S8]),
+            types(&[Tile::M3]),
+        ];
+        let action = client.handle_event(&ServerEvent::TileDrawn {
+            tile: Tile::new(Tile::Z2),
+            remaining_tiles,
+            can_tsumo: false,
+            can_riichi: false,
+            is_furiten: false,
+        });
+        assert_eq!(
+            thrown_tile(&action, Tile::Z2),
+            Some(Tile::M3),
+            "{remaining_tiles} left"
+        );
+    }
+}
+
 // ===== Push/fold refinements (#415, #425, #426, #427) =====
 
 fn types(tiles: &[u32]) -> Vec<Tile> {
@@ -3045,8 +3102,8 @@ fn first_discard(config: CpuConfig, drawn: u32) -> (CpuClient, Option<Tile>) {
 #[test]
 fn test_aimed_hand_keeps_the_honour_its_yaku_can_use() {
     // #401: with the group on, a strong CPU aims for the Half Outside Hand
-    // and lets the 5m go before the West; by default it has no aim and
-    // the guest wind goes first.
+    // and lets a middle tile go before the West; by default it has no aim
+    // and the guest wind goes first.
     let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
     let (client, tile) =
         first_discard(strong.clone().with_group(HeuristicGroup::YakuAim), Tile::Z3);
@@ -3054,7 +3111,8 @@ fn test_aimed_hand_keeps_the_honour_its_yaku_can_use() {
         client.state.aim,
         Some(aim::Aim::Yaku(aim::TargetYaku::OutsideHand))
     );
-    assert_eq!(tile.map(|t| t.get()), Some(Tile::M5));
+    let tile = tile.expect("the drawn West should stay").get();
+    assert!([Tile::M5, Tile::P4, Tile::S5].contains(&tile), "{tile}");
 
     let (client, tile) = first_discard(strong, Tile::Z3);
     assert_eq!(client.state.aim, None);
