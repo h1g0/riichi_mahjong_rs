@@ -24,6 +24,8 @@ pub(crate) struct Lookahead<'a> {
     held: TileSummarize,
     /// The tiles visible to us now, our own included.
     visible: [u8; 34],
+    /// The kinds we have discarded this hand.
+    discarded: [bool; 34],
     riichi: RiichiTiming,
     known: BTreeMap<Vec<Tile>, f64>,
 }
@@ -42,11 +44,16 @@ impl<'a> Lookahead<'a> {
         } else {
             RiichiTiming::Never
         };
+        let mut discarded = [false; 34];
+        for tile in state.my_discards() {
+            discarded[tile.get() as usize] = true;
+        }
         Lookahead {
             state,
             melds,
             held: count(state.my_hand.iter().chain(&state.my_drawn)),
             visible: state.visible_tile_counts(),
+            discarded,
             riichi,
             known: BTreeMap::new(),
         }
@@ -59,7 +66,8 @@ impl<'a> Lookahead<'a> {
     /// Each run counts once for every way to draw it, that is, for the
     /// product of the copies left of its tiles. After each draw the best
     /// discard is made. The wins are by ron, with a riichi where the hand
-    /// can declare one, so an open tenpai without a yaku wins nothing.
+    /// can declare one, so an open tenpai without a yaku wins nothing, and
+    /// neither does a furiten one.
     pub(crate) fn points(&mut self, mut hand: Vec<Tile>) -> f64 {
         hand.sort();
         if let Some(&points) = self.known.get(&hand) {
@@ -67,29 +75,48 @@ impl<'a> Lookahead<'a> {
         }
         let mut counts = count(&hand);
         let shanten = self.shanten(&counts);
-        let mut total = 0.0;
+        // The kinds that advance the hand, of a tenpai its waits.
+        let mut useful = Vec::new();
         for kind in 0..34 {
-            // What the hand holds more of than now, it has drawn.
-            let drawn = counts[kind].saturating_sub(self.held[kind]);
-            let left = 4_u32.saturating_sub(u32::from(self.visible[kind]) + drawn);
-            if left == 0 {
-                continue;
-            }
             counts[kind] += 1;
-            let advanced = self.shanten(&counts);
-            if advanced < shanten {
-                let tile = kind as TileType;
-                let points = if advanced < 0 {
-                    self.points_of_win(&hand, tile)
-                } else {
-                    self.points_after_draw(&hand, tile, &mut counts, advanced)
-                };
-                total += f64::from(left) * points;
+            if self.shanten(&counts) < shanten {
+                useful.push(kind);
             }
             counts[kind] -= 1;
         }
+        let mut total = 0.0;
+        if shanten > 0 || !self.is_furiten(&useful, &counts) {
+            for kind in useful {
+                // What the hand holds more of than now, it has drawn.
+                let drawn = counts[kind].saturating_sub(self.held[kind]);
+                let left = 4_u32.saturating_sub(u32::from(self.visible[kind]) + drawn);
+                if left == 0 {
+                    continue;
+                }
+                let tile = kind as TileType;
+                let points = if shanten == 0 {
+                    self.points_of_win(&hand, tile)
+                } else {
+                    counts[kind] += 1;
+                    let points = self.points_after_draw(&hand, tile, &mut counts, shanten - 1);
+                    counts[kind] -= 1;
+                    points
+                };
+                total += f64::from(left) * points;
+            }
+        }
         self.known.insert(hand, total);
         total
+    }
+
+    /// Whether we have discarded one of the `waits` of the tenpai `counts`,
+    /// which rules out a ron on all of them, or do so on the way to it. The
+    /// shortest way never discards a draw nor draws a discard again, so
+    /// those are the kinds that the tenpai holds less of than we do now.
+    fn is_furiten(&self, waits: &[usize], counts: &TileSummarize) -> bool {
+        waits
+            .iter()
+            .any(|&kind| self.discarded[kind] || counts[kind] < self.held[kind])
     }
 
     fn points_of_win(&self, tenpai: &[Tile], win: TileType) -> f64 {
@@ -183,6 +210,25 @@ mod tests {
         let (mut state, hand) = holding(TWO_RUNS);
         state.all_discards[2] = vec![Tile::new(Tile::P1)];
         assert_eq!(points_ahead(&state, hand), f64::from(2 * 7 * 8) * 2000.0);
+    }
+
+    #[test]
+    fn a_furiten_tenpai_wins_nothing() {
+        // PR #468 review. With 1p discarded, the draws of 5s and 8s leave a
+        // wait that cannot win, not even on 4p.
+        let left = f64::from((3 + 4) * 8) * 2000.0;
+        let (mut state, hand) = holding(TWO_RUNS);
+        state.all_discards[1] = vec![Tile::new(Tile::P1)];
+        assert_eq!(points_ahead(&state, hand.clone()), left);
+
+        // Nor does the other wait, once 5s is discarded too.
+        state.all_discards[1].push(Tile::new(Tile::S5));
+        assert_eq!(points_ahead(&state, hand), 0.0);
+
+        // The same with 1p discarded this turn.
+        let (mut state, hand) = holding(TWO_RUNS);
+        state.my_drawn = Some(Tile::new(Tile::P1));
+        assert_eq!(points_ahead(&state, hand), left);
     }
 
     #[test]

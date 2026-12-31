@@ -5525,6 +5525,15 @@ fn test_points_ahead_keep_the_draw_that_completes_a_yaku() {
     assert_eq!(discard(&config), Some(Tile::S4));
     let without = config.clone().without_group(HeuristicGroup::PointsAhead);
     assert_eq!(discard(&without), Some(Tile::M8));
+
+    // PR #468 review: with 4 tiles left, our next draw is the last tile, so
+    // no one discards into the tenpai it makes.
+    for (remaining_tiles, tile) in [(5, Tile::S4), (4, Tile::M8)] {
+        state.remaining_tiles = remaining_tiles;
+        let candidates = evaluate_discards(&state, &config);
+        let discard = select_best_discard(&candidates, &config, true, &state);
+        assert_eq!(discard.map(|t| t.get()), Some(tile), "{remaining_tiles}");
+    }
 }
 
 #[test]
@@ -5571,9 +5580,10 @@ fn test_points_ahead_are_for_attacking_discards_near_tenpai_that_keep_the_shante
         let bonuses = points_ahead_bonuses(&folding, &candidates);
         assert!(bonuses.iter().all(|&bonus| bonus == 0.0));
     }
-    // Two draws of our own take 8 tiles; with fewer, no tenpai will come.
+    // Our second draw from here is the eighth: a win needs a ninth, for an
+    // opponent to discard.
     let candidates = evaluate_discards(&two_steps, &config);
-    for (remaining_tiles, near) in [(8, true), (7, false)] {
+    for (remaining_tiles, near) in [(9, true), (8, false)] {
         two_steps.remaining_tiles = remaining_tiles;
         let bonuses = points_ahead_bonuses(&attack_ctx(&two_steps, &config), &candidates);
         assert_eq!(bonuses.iter().any(|&bonus| bonus > 0.0), near);

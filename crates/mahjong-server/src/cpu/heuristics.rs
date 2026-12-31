@@ -763,8 +763,8 @@ const TWO_STEP_POINTS_WEIGHT: f64 = 0.004;
 /// Returns one adjustment for each candidate, on top of
 /// [`discard_adjustment`]: the discards of a turn lead to the same hands, so
 /// rating them together saves most of the work. No adjustment while
-/// defending, where safety must win, with too few draws of our own left to
-/// reach tenpai, nor for discards a step behind others.
+/// defending, where safety must win, nor for discards a step behind others,
+/// nor when no opponent will discard after the draw that makes tenpai.
 pub fn points_ahead_bonuses(ctx: &DiscardContext, candidates: &[DiscardCandidate]) -> Vec<f64> {
     let none = vec![0.0; candidates.len()];
     if !ctx.attacking
@@ -779,7 +779,7 @@ pub fn points_ahead_bonuses(ctx: &DiscardContext, candidates: &[DiscardCandidate
         Some(2) => (2, TWO_STEP_POINTS_WEIGHT),
         _ => return none,
     };
-    if ctx.state.remaining_tiles < steps * ctx.state.player_count() {
+    if ctx.state.remaining_tiles <= steps * ctx.state.player_count() {
         return none;
     }
     let mut lookahead = Lookahead::new(ctx.state, steps);
