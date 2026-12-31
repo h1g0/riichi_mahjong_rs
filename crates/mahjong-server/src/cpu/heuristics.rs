@@ -166,6 +166,9 @@ heuristic_groups! {
     /// One or two steps from tenpai, no call that lowers the points the hand
     /// can expect to win.
     WorthwhileCall,
+    /// Three or more steps from tenpai, no call but the pon of a value
+    /// honour; against a riichi, none from two steps.
+    DistantCall,
     /// When folding against a riichi short of tenpai, weigh safety over any
     /// shape that a discard keeps.
     FirmFold,
@@ -1733,6 +1736,8 @@ pub enum CallJudgement {
 ///   the stricter #157/#164 conditions from normal up;
 /// - suppress cheap distant calls (#165, normal+): no yaku-less 2+
 ///   shanten calls (the dealer is exempt);
+/// - no call far from tenpai (normal+), but for a value honour with no one
+///   in riichi;
 /// - pon value-honour pairs early (#163, weak+), whatever the
 ///   personality.
 ///
@@ -1798,6 +1803,13 @@ pub fn judge_pon(ctx: &CallContext, called_tile: Tile) -> CallJudgement {
         if ctx.config.level >= CpuLevel::Normal
             && is_cheap_far_behind_call(ctx.state, &hand_after, &melds_after)
             && ctx.config.applies(HeuristicGroup::FarBehindValue)
+        {
+            return CallJudgement::Forbid;
+        }
+
+        if ctx.config.level >= CpuLevel::Normal
+            && is_distant_call(ctx.state, yakuhai)
+            && ctx.config.applies(HeuristicGroup::DistantCall)
         {
             return CallJudgement::Forbid;
         }
@@ -2140,6 +2152,21 @@ fn is_dead_call(ctx: &CallContext, hand_after: &[Tile], melds_after: &[Meld]) ->
         || acceptance_after_call(state, hand_after, melds_after) == 0
 }
 
+/// How many steps our hand is from tenpai before a call.
+fn steps_before_call(state: &CpuGameState) -> i32 {
+    let hand = Hand::new_with_melds(state.my_hand.clone(), state.my_melds_for_analysis(), None);
+    calc_shanten_number(&hand).as_i32()
+}
+
+/// Whether a call comes too far from tenpai to be worth the riichi and the
+/// safe tiles it gives up, dora or not. The pon of a value honour (`yakuhai`)
+/// secures a yaku, but not even that is worth it against a riichi, which
+/// leaves no time for the steps that remain.
+fn is_distant_call(state: &CpuGameState, yakuhai: bool) -> bool {
+    let steps = steps_before_call(state);
+    (steps >= 3 && !yakuhai) || (steps >= 2 && state.opponent_in_riichi())
+}
+
 /// Whether a call one or two steps from tenpai leaves fewer points to expect
 /// than passing on it: it speeds the hand up, but gives up the riichi and
 /// often a yaku or the better shape.
@@ -2148,9 +2175,7 @@ fn is_losing_call(state: &CpuGameState, hand_after: &[Tile], melds_after: &[Meld
     if any_win_will_do(state) {
         return false;
     }
-    let melds = state.my_melds_for_analysis();
-    let shanten = calc_shanten_number(&Hand::new_with_melds(state.my_hand.clone(), melds, None));
-    let steps = shanten.as_i32();
+    let steps = steps_before_call(state);
     (1..=2).contains(&steps)
         && expected_points_after_call(state, hand_after, melds_after)
             < expected_points(state, steps as usize)
@@ -2233,8 +2258,8 @@ fn chi_waits_for_the_draw(state: &CpuGameState, called_tile: Tile, hand_tiles: [
 ///
 /// Applies the same rules as `judge_pon` minus the value-honour
 /// encouragement: avoid the bare pair (#166), no yakuless calls (#162,
-/// with strict #157/#164 prospects from normal up), and suppress cheap
-/// distant calls (#165, normal+).
+/// with strict #157/#164 prospects from normal up), suppress cheap distant
+/// calls (#165, normal+), and no call far from tenpai (normal+).
 ///
 /// The caller has already verified the call lowers the shanten.
 pub fn judge_chi(ctx: &CallContext, called_tile: Tile, hand_tiles: [Tile; 2]) -> CallJudgement {
@@ -2300,6 +2325,13 @@ pub fn judge_chi(ctx: &CallContext, called_tile: Tile, hand_tiles: [Tile; 2]) ->
         if ctx.config.level >= CpuLevel::Normal
             && is_cheap_far_behind_call(ctx.state, &hand_after, &melds_after)
             && ctx.config.applies(HeuristicGroup::FarBehindValue)
+        {
+            return CallJudgement::Forbid;
+        }
+
+        if ctx.config.level >= CpuLevel::Normal
+            && is_distant_call(ctx.state, false)
+            && ctx.config.applies(HeuristicGroup::DistantCall)
         {
             return CallJudgement::Forbid;
         }
