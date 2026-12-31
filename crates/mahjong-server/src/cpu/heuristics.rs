@@ -177,6 +177,10 @@ heuristic_groups! {
     /// One step from tenpai against a riichi, fold rather than push a
     /// dangerous tile for a narrow shape.
     RiskyPush,
+    /// Judge a tile's danger by how often its kind deals in and how many
+    /// two-sided waits are still open, in place of [`Self::ReadingDetail`]'s
+    /// rough order, and add up the danger of every threat.
+    DealInRates,
     // The groups below are off by default; see `OFF_BY_DEFAULT`.
     /// Keep one safe tile until tenpai, for the first discard after a
     /// riichi (#400). Off by default.
@@ -820,6 +824,11 @@ pub fn points_ahead_bonuses(ctx: &DiscardContext, candidates: &[DiscardCandidate
 /// the threat may be none.
 const FIRM_FOLD_WEIGHT: f64 = 400.0;
 
+/// The same under [`HeuristicGroup::DealInRates`]. Its safeties lie closer
+/// together, most honours being nearly safe, and tell small risks apart: a
+/// step is worth a chance of dealing in of about 0.7%.
+const RATED_FOLD_WEIGHT: f64 = 2000.0;
+
 /// #173/#174/#176: when defending, safety dominates (full fold).
 ///
 /// A heavy weight on safety orders discards genbutsu > suji/honours >
@@ -827,8 +836,8 @@ const FIRM_FOLD_WEIGHT: f64 = 400.0;
 /// Weight 300 equals three shanten steps, so genbutsu is discarded even
 /// at the cost of tenpai.
 ///
-/// Short of tenpai against a riichi, [`FIRM_FOLD_WEIGHT`] takes its place
-/// (normal+).
+/// Short of tenpai against a riichi, [`FIRM_FOLD_WEIGHT`] or
+/// [`RATED_FOLD_WEIGHT`] takes its place (normal+).
 ///
 /// #179 (strong): when folding at tenpai, or a step from it against melds
 /// alone, the weight drops to 150. A suji-sized safety difference (0.25 ->
@@ -848,20 +857,31 @@ fn defense_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
     if let Some(drawn) = ctx.state.my_drawn {
         all_tiles.push(drawn);
     }
-    let hand = Hand::new_with_melds(all_tiles, ctx.state.my_melds_for_analysis(), None);
+    let melds = ctx.state.my_melds_for_analysis();
+    let hand = Hand::new_with_melds(all_tiles.clone(), melds.clone(), None);
     let shanten = calc_shanten_number(&hand).as_i32();
     let firm = shanten >= 1
         && ctx.config.level >= CpuLevel::Normal
         && ctx.state.opponent_in_riichi()
         && ctx.config.applies(HeuristicGroup::FirmFold);
     if firm {
-        weight = FIRM_FOLD_WEIGHT;
+        weight = if ctx.config.applies(HeuristicGroup::DealInRates) {
+            RATED_FOLD_WEIGHT
+        } else {
+            FIRM_FOLD_WEIGHT
+        };
     }
 
     if shanten <= 1 {
         // #179 (strong): mawashi play.
+        // Under DealInRates few tiles are dangerous enough to give up a
+        // tenpai at that weight, so a tenpai that cannot win keeps the full
+        // one (#426).
         if !firm
             && ctx.config.level >= CpuLevel::Strong
+            && !(shanten == 0
+                && ctx.config.applies(HeuristicGroup::DealInRates)
+                && widest_winning_wait(ctx.state, &all_tiles, &melds).0 == 0)
             && ctx.config.applies(HeuristicGroup::Mawashi)
         {
             weight = 150.0;
@@ -939,6 +959,10 @@ fn push_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
 /// with two or more copies seen.
 const RISKY_PUSH_SAFETY: f64 = 0.45;
 
+/// The same under [`HeuristicGroup::DealInRates`]: a chance of dealing in
+/// above about 4.4%.
+const RATED_RISKY_PUSH_SAFETY: f64 = 0.7;
+
 /// Tenpai-making tiles left at which such a discard is still worth it.
 const RISKY_PUSH_ACCEPTANCE: u32 = 12;
 
@@ -949,11 +973,16 @@ const RISKY_PUSH_ACCEPTANCE: u32 = 12;
 /// player alone in last place, who has little to lose.
 pub(crate) fn is_risky_push(ctx: &DiscardContext, best: &DiscardCandidate) -> bool {
     let state = ctx.state;
+    let dangerous = if ctx.config.applies(HeuristicGroup::DealInRates) {
+        RATED_RISKY_PUSH_SAFETY
+    } else {
+        RISKY_PUSH_SAFETY
+    };
     ctx.attacking
         && ctx.config.level >= CpuLevel::Normal
         && state.my_seat_wind != Wind::East
         && best.shanten.as_i32() == 1
-        && best.safety < RISKY_PUSH_SAFETY
+        && best.safety < dangerous
         && best.acceptance_count < RISKY_PUSH_ACCEPTANCE
         && state.opponent_in_riichi()
         && !state.is_sole_last()
@@ -2538,6 +2567,46 @@ pub(crate) fn best_acceptance(state: &CpuGameState, all_tiles: &[Tile], melds: &
         .unwrap_or(0)
 }
 
+/// The live tiles the hand's widest tenpai can win on after a discard, and
+/// the most han it wins with. No tiles when no tenpai can win.
+fn widest_winning_wait(state: &CpuGameState, all_tiles: &[Tile], melds: &[Meld]) -> (u32, u32) {
+    let visible = state.visible_tile_counts();
+    let open = melds.iter().any(|m| m.from != MeldFrom::Myself);
+    let mut best_waits = 0u32;
+    let mut best_han = 0u32;
+    for i in 0..all_tiles.len() {
+        let mut remaining = all_tiles.to_vec();
+        remaining.remove(i);
+        let h = Hand::new_with_melds(remaining.clone(), melds.to_vec(), None);
+        if !calc_shanten_number(&h).is_ready() {
+            continue;
+        }
+        // #426: an open hand cannot win on a wait without a yaku, so
+        // such waits neither widen the shape nor add value. A closed
+        // hand can still add riichi.
+        // A wait with no copy left adds neither shape nor value.
+        let mut count = 0u32;
+        let mut han = 0u32;
+        for wait in waiting_tiles(&remaining, melds) {
+            let live = 4u32.saturating_sub(visible[wait as usize] as u32);
+            if live == 0 {
+                continue;
+            }
+            let wait_han = estimate_ron_han(state, &remaining, melds, wait);
+            if open && wait_han.is_none() {
+                continue;
+            }
+            count += live;
+            han = han.max(wait_han.unwrap_or(0));
+        }
+        if count > best_waits {
+            best_waits = count;
+            best_han = han;
+        }
+    }
+    (best_waits, best_han)
+}
+
 /// Push-or-fold verdict when threats exist (#178, normal+).
 ///
 /// - Tenpai: push a good shape with any of high value / dealer / a single
@@ -2580,41 +2649,7 @@ pub fn judge_push(ctx: &CallContext, threat_count: usize) -> PushJudgement {
 
     if shanten.is_ready_or_won() {
         // At tenpai, judge on the widest tenpai's wait shape and value.
-        let visible = ctx.state.visible_tile_counts();
-        let open = melds.iter().any(|m| m.from != MeldFrom::Myself);
-        let mut best_waits = 0u32;
-        let mut best_han = 0u32;
-        for i in 0..all_tiles.len() {
-            let mut remaining = all_tiles.clone();
-            remaining.remove(i);
-            let h = Hand::new_with_melds(remaining.clone(), melds.clone(), None);
-            if !calc_shanten_number(&h).is_ready() {
-                continue;
-            }
-            // #426: an open hand cannot win on a wait without a yaku, so
-            // such waits neither widen the shape nor add value. A closed
-            // hand can still add riichi.
-            // A wait with no copy left adds neither shape nor value.
-            let mut count = 0u32;
-            let mut han = 0u32;
-            for wait in waiting_tiles(&remaining, &melds) {
-                let live = 4u32.saturating_sub(visible[wait as usize] as u32);
-                if live == 0 {
-                    continue;
-                }
-                let wait_han = estimate_ron_han(ctx.state, &remaining, &melds, wait);
-                if open && wait_han.is_none() {
-                    continue;
-                }
-                count += live;
-                han = han.max(wait_han.unwrap_or(0));
-            }
-            if count > best_waits {
-                best_waits = count;
-                best_han = han;
-            }
-        }
-
+        let (best_waits, best_han) = widest_winning_wait(ctx.state, &all_tiles, &melds);
         let good_shape = best_waits >= 6;
         // A closed hand can add riichi and ura dora.
         let value_han = best_han + u32::from(ctx.state.my_melds().is_empty());

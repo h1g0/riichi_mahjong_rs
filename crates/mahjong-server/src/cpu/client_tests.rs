@@ -758,7 +758,10 @@ fn test_weak_folds_with_genbutsu_against_riichi() {
 #[test]
 fn test_defense_prefers_suji_over_dangerous_tiles() {
     // #176: without genbutsu, suji/honour-ish tiles beat off-suji inside tiles.
-    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    // DealInRates would throw the 1m, also suji: see
+    // `test_a_suji_terminal_is_safer_than_other_suji`.
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
+        .without_group(HeuristicGroup::DealInRates);
     let mut client = CpuClient::new(config);
 
     client.handle_event(&game_started_event(
@@ -948,12 +951,13 @@ fn test_cheap_bad_shape_tenpai_folds_against_riichi() {
         });
     };
 
-    // Heuristics on: fold with the genbutsu S2, breaking tenpai.
+    // Heuristics on: fold with the genbutsu S2, breaking tenpai rather than
+    // pushing the S5 drawn.
     let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
     let mut client = CpuClient::new(config);
     client.handle_event(&game_started_event(Wind::South, hand.clone()));
     riichi_with_genbutsu(&mut client);
-    let action = client.handle_event(&draw_event(Tile::Z4));
+    let action = client.handle_event(&draw_event(Tile::S5));
     let tile = discarded_tile(&action).expect("expected a hand discard");
     assert_eq!(
         tile.get(),
@@ -966,7 +970,7 @@ fn test_cheap_bad_shape_tenpai_folds_against_riichi() {
     let mut client = CpuClient::new(config);
     client.handle_event(&game_started_event(Wind::South, hand));
     riichi_with_genbutsu(&mut client);
-    let action = client.handle_event(&draw_event(Tile::Z4));
+    let action = client.handle_event(&draw_event(Tile::S5));
     assert!(
         matches!(action, Some(ClientAction::Discard { tile: None })),
         "with heuristics disabled, tenpai should be maintained by discarding the drawn tile, got {action:?}"
@@ -976,7 +980,7 @@ fn test_cheap_bad_shape_tenpai_folds_against_riichi() {
 #[test]
 fn test_folds_against_three_meld_opponent() {
     // #180: an opponent with three melds counts as likely tenpai even
-    // without riichi; a far hand folds from genbutsu.
+    // without riichi; a far hand folds from its safest tiles.
     let hand = vec![
         Tile::new(Tile::M1),
         Tile::new(Tile::M2),
@@ -1017,44 +1021,24 @@ fn test_folds_against_three_meld_opponent() {
         },
     ];
 
-    // South has three melds and has discarded Z3.
+    // South has three melds, and 6m in the river makes 9m suji.
+    let river = types(&[Tile::Z3, Tile::M4, Tile::M5, Tile::M6, Tile::S4, Tile::S5]);
+    let discard = |config: CpuConfig| {
+        let mut client = CpuClient::new(config);
+        client.handle_event(&game_started_event(Wind::East, hand.clone()));
+        client.state.player_melds[1] = melds.clone();
+        client.state.all_discards[1] = river.clone();
+        let action = client.handle_event(&draw_event(Tile::P4));
+        discarded_tile(&action)
+            .expect("expected a hand discard")
+            .get()
+    };
     let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
-    let mut client = CpuClient::new(config);
-    client.handle_event(&game_started_event(Wind::East, hand.clone()));
-    client.state.player_melds[1] = melds.clone();
-    client.handle_event(&ServerEvent::TileDiscarded {
-        player: Wind::South,
-        tile: Tile::new(Tile::Z3),
-        is_tsumogiri: false,
-        hand_index: None,
-    });
-    let action = client.handle_event(&draw_event(Tile::M5));
-    let tile = discarded_tile(&action).expect("expected a hand discard");
-    assert_eq!(
-        tile.get(),
-        Tile::Z3,
-        "the CPU should fully fold against an opponent with three melds, starting with safe Z3"
-    );
+    assert_eq!(discard(config.clone()), Tile::M9);
 
-    // Heuristics off: melds are not a threat; normal discard.
-    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced).without_heuristics();
-    let mut client = CpuClient::new(config);
-    client.handle_event(&game_started_event(Wind::East, hand));
-    client.state.player_melds[1] = melds;
-    client.handle_event(&ServerEvent::TileDiscarded {
-        player: Wind::South,
-        tile: Tile::new(Tile::Z3),
-        is_tsumogiri: false,
-        hand_index: None,
-    });
-    let action = client.handle_event(&draw_event(Tile::M5));
-    if let Some(t) = discarded_tile(&action) {
-        assert_ne!(
-            t.get(),
-            Tile::Z3,
-            "with heuristics disabled, a safe pair should not be broken"
-        );
-    }
+    // Without the group, melds are not a threat: the isolated 9p goes.
+    let without = config.without_group(HeuristicGroup::ThreatMelds);
+    assert_eq!(discard(without), Tile::P9);
 }
 
 #[test]
@@ -2066,7 +2050,9 @@ fn test_last_discard_one_step_from_tenpai_ignores_draws_that_cannot_come() {
         Tile::S9,
     ];
     for remaining_tiles in [3, 0] {
-        let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+        // Four 8s in the rivers make 9s the safer one under DealInRates.
+        let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+            .without_group(HeuristicGroup::DealInRates);
         let mut client = CpuClient::new(config);
         client.handle_event(&ServerEvent::GameStarted {
             seat_wind: Wind::South,
@@ -2439,7 +2425,7 @@ fn test_keeps_seven_pairs_tenpai() {
 #[test]
 fn test_calls_for_a_formal_tenpai_late() {
     // #409: one step from tenpai, the 5-6-7m chi reaches a yakuless
-    // 6-9s tenpai (1m rules out tanyao) by discarding East.
+    // 6-9s tenpai (1m rules out tanyao) by discarding 9p.
     let hand = types(&[
         Tile::M1,
         Tile::M2,
@@ -2453,7 +2439,7 @@ fn test_calls_for_a_formal_tenpai_late() {
         Tile::P6,
         Tile::S7,
         Tile::S8,
-        Tile::Z1,
+        Tile::P9,
     ]);
     let chi = |personality: CpuPersonality, remaining_tiles: usize, west_river: &[u32]| {
         let mut client = CpuClient::new(CpuConfig::new(CpuLevel::Strong, personality));
@@ -2478,13 +2464,13 @@ fn test_calls_for_a_formal_tenpai_late() {
     assert!(chi(CpuPersonality::HighValue, 3, &[]));
     // Earlier in the hand the yakuless call stays forbidden (#162).
     assert!(!chi(CpuPersonality::Balanced, 9, &[]));
-    // Against a riichi, only when East, the discard that keeps the
+    // Against a riichi, only when 9p, the discard that keeps the
     // tenpai, is safe.
     assert!(!chi(CpuPersonality::Balanced, 6, &[Tile::M9]));
-    assert!(chi(CpuPersonality::Balanced, 6, &[Tile::M9, Tile::Z1]));
+    assert!(chi(CpuPersonality::Balanced, 6, &[Tile::M9, Tile::P9]));
 
-    // After the call, the CPU discards East and keeps the tenpai.
-    for west_river in [&[][..], &[Tile::M9, Tile::Z1]] {
+    // After the call, the CPU discards 9p and keeps the tenpai.
+    for west_river in [&[][..], &[Tile::M9, Tile::P9]] {
         let mut client = CpuClient::new(CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced));
         client.handle_event(&game_started_event(Wind::South, hand.clone()));
         client.state.remaining_tiles = 6;
@@ -2501,7 +2487,7 @@ fn test_calls_for_a_formal_tenpai_late() {
         let action = client.decide_discard_after_call();
         assert_eq!(
             thrown_tile(&Some(action.clone()), 0),
-            Some(Tile::Z1),
+            Some(Tile::P9),
             "{action:?}"
         );
     }
