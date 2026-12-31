@@ -2769,8 +2769,9 @@ fn copy_weight(wait: TileType) -> f64 {
     }
 }
 
-/// [`copy_weight`] of every wait of a furiten tenpai, which can only draw it.
-const FURITEN_COPY_WEIGHT: f64 = 0.058;
+/// The part of [`copy_weight`] that is our own draws, the same for every kind:
+/// all that a furiten tenpai has.
+const DRAWN_COPY_WEIGHT: f64 = 0.058;
 
 /// What a win is worth besides its points: it also saves what the hand would
 /// lose otherwise, about as much on average in the games of [`copy_weight`].
@@ -2785,7 +2786,9 @@ const DEAL_IN_POINTS: f64 = 5700.0;
 ///
 /// The chance is `1 - exp(-rate)`, with the rate fitted to the games of
 /// [`copy_weight`]: the weighted copies to the power 0.75, times
-/// `(tiles left / 40)` to the power 0.65, less against another riichi.
+/// `(tiles left / 40)` to the power 0.65, less against another riichi. Each
+/// wait's own draws count for the points of a self-draw, the rest for those of
+/// a ron.
 pub(crate) fn riichi_worth(
     state: &CpuGameState,
     remaining: &[Tile],
@@ -2795,33 +2798,44 @@ pub(crate) fn riichi_worth(
     safety: f64,
 ) -> f64 {
     let waits = waiting_tiles(remaining, melds);
-    let furiten = is_furiten_after(state, &waits, discard);
-    let mut copies = 0.0;
-    let mut points = 0.0;
-    for &wait in &waits {
-        let live = f64::from(4u8.saturating_sub(visible[wait as usize]));
-        let (weight, win) = if furiten {
-            let win = estimate_tsumo_points(state, remaining, melds, wait, RiichiTiming::Now);
-            (FURITEN_COPY_WEIGHT, win)
-        } else {
-            let win = estimate_ron_points(state, remaining, melds, wait, RiichiTiming::Now);
-            (copy_weight(wait), win)
-        };
-        copies += live * weight;
-        points += live * weight * f64::from(win.unwrap_or(0));
-    }
-    let deal_in = (1.0 - safety) / defense::RISK_PER_RATE * DEAL_IN_POINTS;
-    if copies == 0.0 {
-        return -deal_in;
-    }
     let chased = if state.opponent_in_riichi() {
         0.734
     } else {
         1.0
     };
-    let left = (state.remaining_tiles as f64 + 1.0) / 40.0;
-    let rate = copies.powf(0.75) * left.powf(0.652) * chased;
-    (1.0 - (-rate).exp()) * (points / copies + WIN_BONUS_POINTS) - deal_in
+    let pace = ((state.remaining_tiles as f64 + 1.0) / 40.0).powf(0.652) * chased;
+    // From the weighted copies, and the same times the points of each.
+    let expected = |copies: f64, points: f64| {
+        if copies == 0.0 {
+            return 0.0;
+        }
+        let chance = 1.0 - (-copies.powf(0.75) * pace).exp();
+        chance * (points / copies + WIN_BONUS_POINTS)
+    };
+
+    let (mut drawn, mut drawn_points) = (0.0, 0.0);
+    let (mut called, mut called_points) = (0.0, 0.0);
+    for &wait in &waits {
+        let live = f64::from(4u8.saturating_sub(visible[wait as usize]));
+        let now = RiichiTiming::Now;
+        let tsumo = estimate_tsumo_points(state, remaining, melds, wait, now).unwrap_or(0);
+        let ron = estimate_ron_points(state, remaining, melds, wait, now).unwrap_or(0);
+        let copies = live * DRAWN_COPY_WEIGHT;
+        drawn += copies;
+        drawn_points += copies * f64::from(tsumo);
+        let copies = live * (copy_weight(wait) - DRAWN_COPY_WEIGHT);
+        called += copies;
+        called_points += copies * f64::from(ron);
+    }
+    let by_draw = expected(drawn, drawn_points);
+    let win = if is_furiten_after(state, &waits, discard) {
+        by_draw
+    } else {
+        // A cheap ron can come before a self-draw worth several times as much,
+        // but we may pass on it, so it never makes the hand worth less.
+        expected(drawn + called, drawn_points + called_points).max(by_draw)
+    };
+    win - (1.0 - safety) / defense::RISK_PER_RATE * DEAL_IN_POINTS
 }
 
 /// Heuristic verdict on declaring riichi.

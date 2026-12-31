@@ -2502,6 +2502,48 @@ fn test_riichi_waits_on_what_comes_out_most() {
 }
 
 #[test]
+fn test_riichi_choice_does_not_need_furiten_to_see_the_self_draw() {
+    // PR #474 review: South draws 6m and may wait for 4m and 5m, a yakuman by
+    // self-draw. It declared so only with the 5m in its own river.
+    for river in [3, 1] {
+        let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+        let mut client = CpuClient::new(config);
+        client.handle_event(&game_started_event(
+            Wind::South,
+            types(&[
+                Tile::M1,
+                Tile::M1,
+                Tile::M1,
+                Tile::M4,
+                Tile::M4,
+                Tile::M5,
+                Tile::M5,
+                Tile::P2,
+                Tile::P2,
+                Tile::P2,
+                Tile::S3,
+                Tile::S3,
+                Tile::S3,
+            ]),
+        ));
+        client.state.all_discards[1] = types(&[Tile::S9]);
+        client.state.all_discards[river].push(Tile::new(Tile::M5));
+        let action = client.handle_event(&ServerEvent::TileDrawn {
+            tile: Tile::new(Tile::M6),
+            remaining_tiles: 40,
+            can_tsumo: false,
+            can_riichi: true,
+            is_furiten: false,
+        });
+        assert_eq!(
+            action,
+            Some(ClientAction::Riichi { tile: None }),
+            "5m in river {river}"
+        );
+    }
+}
+
+#[test]
 fn test_keeps_seven_pairs_tenpai() {
     // #418: the three hands from the issue, turn 11, no riichi. Each
     // used to break a pair and fall back to one step from tenpai.
