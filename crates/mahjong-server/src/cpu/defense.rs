@@ -36,6 +36,12 @@ const HALF_SUJI_SAFETY: f64 = 0.3;
 /// (#416). Not zero: the reading can be wrong.
 const FLUSH_OFF_SUIT_WEIGHT: f64 = 0.3;
 
+/// Whether `config` rates tiles by [`deal_in_risk`]. Such reading is beyond
+/// common play, so only the strong level has it.
+pub(crate) fn uses_deal_in_rates(config: &CpuConfig) -> bool {
+    config.level >= CpuLevel::Strong && config.applies(HeuristicGroup::DealInRates)
+}
+
 /// Risk per chance of dealing in. A 4, 5 or 6 with no suji keeps the safety
 /// of 0.15 that [`safety_by_kind`] gives it with ten two-sided waits left, as
 /// is usual when folding.
@@ -92,7 +98,7 @@ const KOKUSHI_SIGN_OPENING: usize = 6;
 
 /// Evaluates a tile's safety, 1.0 being the safest and 0.0 very dangerous.
 ///
-/// With [`HeuristicGroup::DealInRates`] (normal+), adds up the risk of
+/// With [`HeuristicGroup::DealInRates`] (strong), adds up the risk of
 /// dealing in to each opponent threat, which can take it below 0.0.
 /// Otherwise takes the minimum safety against every threat. With
 /// heuristics off, only riichi players count as threats (the legacy
@@ -102,7 +108,7 @@ pub fn evaluate_safety(tile: Tile, state: &CpuGameState, config: &CpuConfig) -> 
     let my_idx = CpuGameState::wind_to_index(state.my_seat_wind);
     let strict =
         || config.level >= CpuLevel::Normal && config.applies(HeuristicGroup::ReadingDetail);
-    let rates = config.level >= CpuLevel::Normal && config.applies(HeuristicGroup::DealInRates);
+    let rates = uses_deal_in_rates(config);
     let opponents = (0..state.player_count()).filter(|&i| i != my_idx);
 
     let mut min_safety = 1.0f64;
@@ -443,7 +449,7 @@ fn evaluate_safety_against_threat(
 }
 
 /// Safety of a tile that is not genbutsu, as a rough order of the kinds.
-/// [`deal_in_risk`] takes its place from normal up.
+/// [`deal_in_risk`] takes its place for the strong level.
 fn safety_by_kind(
     tile: Tile,
     opponent_discards: &[Tile],
@@ -742,9 +748,9 @@ mod tests {
         CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
     }
 
-    /// Normal with the rough order of tile kinds in place of deal-in rates.
-    fn rough_config() -> CpuConfig {
-        test_config().without_group(HeuristicGroup::DealInRates)
+    /// Strong, which rates tiles by how often they deal in.
+    fn rated_config() -> CpuConfig {
+        CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
     }
 
     fn tiles(types: &[TileType]) -> Vec<Tile> {
@@ -974,7 +980,7 @@ mod tests {
 
         let safety = evaluate_safety(Tile::new(Tile::Z7), &state, &test_config());
         assert!(
-            safety < 0.051,
+            safety <= 0.05,
             "live third dragon should be deadly: {safety}"
         );
 
@@ -1087,11 +1093,11 @@ mod tests {
             scores: [25000, 24000, 25000, 25000],
             riichi_sticks: 1,
         });
-        assert!(evaluate_safety(Tile::new(Tile::M5), &state, &config) < 0.6);
+        assert!(evaluate_safety(Tile::new(Tile::M5), &state, &config) < 0.5);
 
         let before = evaluate_safety(Tile::new(Tile::P5), &state, &config);
         discard(&mut state, Wind::West, Tile::P5);
-        assert!(before < 0.6);
+        assert!(before < 0.5);
         assert_eq!(evaluate_safety(Tile::new(Tile::P5), &state, &config), 1.0);
     }
 
@@ -1140,7 +1146,7 @@ mod tests {
         state.round_wind = Wind::East;
         state.player_riichi[1] = true;
 
-        let config = rough_config(); // Normal enables strict checks.
+        let config = test_config(); // Normal enables strict checks.
         let yakuhai = evaluate_safety(Tile::new(Tile::Z5), &state, &config);
         let guest = evaluate_safety(Tile::new(Tile::Z3), &state, &config);
         assert!(
@@ -1178,7 +1184,7 @@ mod tests {
     }
 
     fn safety_of(state: &CpuGameState, tile: TileType) -> f64 {
-        evaluate_safety(Tile::new(tile), state, &test_config())
+        evaluate_safety(Tile::new(tile), state, &rated_config())
     }
 
     #[test]
@@ -1189,7 +1195,7 @@ mod tests {
         let (one, seven, four) = (Tile::M1, Tile::M7, Tile::P4);
         assert!(safety_of(&state, one) > safety_of(&state, four));
         assert!(safety_of(&state, four) > safety_of(&state, seven));
-        let rough = |t| evaluate_safety(Tile::new(t), &state, &rough_config());
+        let rough = |t| evaluate_safety(Tile::new(t), &state, &test_config());
         assert_eq!(rough(one), rough(seven));
     }
 
@@ -1243,11 +1249,19 @@ mod tests {
     }
 
     #[test]
-    fn test_only_normal_and_up_use_deal_in_rates() {
+    fn test_deal_in_rates_count_dora_honours() {
+        let mut state = against_riichi(&[Tile::M4]);
+        let plain = safety_of(&state, Tile::Z2);
+        state.dora_indicators = tiles(&[Tile::Z1]);
+        assert!(safety_of(&state, Tile::Z2) < plain);
+    }
+
+    #[test]
+    fn test_only_strong_uses_deal_in_rates() {
         let state = against_riichi(&[Tile::M4]);
         for (level, rated) in [
             (CpuLevel::Weak, false),
-            (CpuLevel::Normal, true),
+            (CpuLevel::Normal, false),
             (CpuLevel::Strong, true),
         ] {
             let config = CpuConfig::new(level, CpuPersonality::Balanced);
@@ -1263,7 +1277,7 @@ mod tests {
         state.my_seat_wind = Wind::East;
         state.player_riichi[2] = true;
         state.all_discards[1] = tiles(&[Tile::Z2]);
-        let config = rough_config();
+        let config = test_config();
         let south = |state: &CpuGameState| evaluate_safety(Tile::new(Tile::Z2), state, &config);
 
         state.dora_indicators = tiles(&[Tile::Z3]); // dora: North
@@ -1277,13 +1291,6 @@ mod tests {
         let dora = south(&state);
         state.dora_indicators = tiles(&[Tile::Z3]);
         assert_eq!(dora, south(&state));
-
-        // By deal-in rates a dora honour is riskier too.
-        state.all_discards[1] = tiles(&[Tile::Z2]);
-        let plain = evaluate_safety(Tile::new(Tile::Z2), &state, &test_config());
-        state.dora_indicators = tiles(&[Tile::Z1]);
-        let dora = evaluate_safety(Tile::new(Tile::Z2), &state, &test_config());
-        assert!(dora < plain, "dora {dora} vs plain {plain}");
     }
 
     #[test]
@@ -1338,7 +1345,7 @@ mod tests {
         state.remaining_tiles = LATE_HAND_TILES;
         assert_eq!(safety(&state, Tile::S5, &config), 1.0);
         let musuji = safety(&state, Tile::P5, &config);
-        assert!(musuji < 0.9, "{musuji}");
+        assert!(musuji < 0.8, "{musuji}");
         let mut riichi = state.clone();
         riichi.player_riichi[1] = true;
         assert!(
@@ -1377,8 +1384,8 @@ mod tests {
         state.round_wind = Wind::West;
         state.player_riichi[1] = true;
 
-        let opponent_seat_wind = evaluate_safety(Tile::new(Tile::Z2), &state, &rough_config());
-        let my_seat_wind = evaluate_safety(Tile::new(Tile::Z1), &state, &rough_config());
+        let opponent_seat_wind = evaluate_safety(Tile::new(Tile::Z2), &state, &test_config());
+        let my_seat_wind = evaluate_safety(Tile::new(Tile::Z1), &state, &test_config());
 
         assert!(opponent_seat_wind < my_seat_wind);
     }

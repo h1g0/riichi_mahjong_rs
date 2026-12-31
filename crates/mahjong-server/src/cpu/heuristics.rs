@@ -179,7 +179,7 @@ heuristic_groups! {
     RiskyPush,
     /// Judge a tile's danger by how often its kind deals in and how many
     /// two-sided waits are still open, in place of [`Self::ReadingDetail`]'s
-    /// rough order, and add up the danger of every threat.
+    /// rough order, and add up the danger of every threat. Strong only.
     DealInRates,
     // The groups below are off by default; see `OFF_BY_DEFAULT`.
     /// Keep one safe tile until tenpai, for the first discard after a
@@ -836,9 +836,9 @@ const RATED_FOLD_WEIGHT: f64 = 2000.0;
 /// Weight 300 equals three shanten steps, so genbutsu is discarded even
 /// at the cost of tenpai.
 ///
-/// Short of tenpai against a riichi, [`FIRM_FOLD_WEIGHT`] or
-/// [`RATED_FOLD_WEIGHT`] takes its place (normal+), the latter also for a
-/// tenpai that cannot win.
+/// Short of tenpai against a riichi, [`FIRM_FOLD_WEIGHT`] takes its place
+/// (normal+), or [`RATED_FOLD_WEIGHT`] (strong), the latter also for a tenpai
+/// that cannot win.
 ///
 /// #179 (strong): when folding at tenpai, or a step from it against melds
 /// alone, the weight drops to 150. A suji-sized safety difference (0.25 ->
@@ -869,11 +869,10 @@ fn defense_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
     // the default weight, so a tenpai that cannot win folds like a hand short
     // of tenpai (#426).
     let dead_tenpai = shanten == 0
-        && ctx.config.level >= CpuLevel::Normal
-        && ctx.config.uses(HeuristicGroup::DealInRates)
+        && defense::uses_deal_in_rates(ctx.config)
         && widest_winning_wait(ctx.state, &all_tiles, &melds).0 == 0;
     if firm || dead_tenpai {
-        weight = if ctx.config.applies(HeuristicGroup::DealInRates) {
+        weight = if defense::uses_deal_in_rates(ctx.config) {
             RATED_FOLD_WEIGHT
         } else {
             FIRM_FOLD_WEIGHT
@@ -980,7 +979,7 @@ const RISKY_PUSH_ACCEPTANCE: u32 = 12;
 /// player alone in last place, who has little to lose.
 pub(crate) fn is_risky_push(ctx: &DiscardContext, best: &DiscardCandidate) -> bool {
     let state = ctx.state;
-    let dangerous = if ctx.config.applies(HeuristicGroup::DealInRates) {
+    let dangerous = if defense::uses_deal_in_rates(ctx.config) {
         RATED_RISKY_PUSH_SAFETY
     } else {
         RISKY_PUSH_SAFETY

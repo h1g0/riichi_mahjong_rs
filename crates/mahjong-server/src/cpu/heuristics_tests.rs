@@ -1609,11 +1609,17 @@ fn test_a_fold_short_of_tenpai_weighs_safety_more() {
 
     for level in [CpuLevel::Normal, CpuLevel::Strong] {
         let config = CpuConfig::new(level, CpuPersonality::Balanced);
-        assert_eq!(weight(&one_step, &config), 2000.0, "{level:?}");
-        assert_eq!(weight(&far, &config), 2000.0, "{level:?}");
-        let rough = config.without_group(HeuristicGroup::DealInRates);
+        let rough = config.clone().without_group(HeuristicGroup::DealInRates);
         assert_eq!(weight(&one_step, &rough), 400.0, "{level:?}");
         assert_eq!(weight(&far, &rough), 400.0, "{level:?}");
+        // The strong level's deal-in rates need a larger weight.
+        let own = if level == CpuLevel::Strong {
+            2000.0
+        } else {
+            400.0
+        };
+        assert_eq!(weight(&one_step, &config), own, "{level:?}");
+        assert_eq!(weight(&far, &config), own, "{level:?}");
     }
     let weak = CpuConfig::new(CpuLevel::Weak, CpuPersonality::Balanced);
     assert_eq!(weight(&one_step, &weak), 300.0);

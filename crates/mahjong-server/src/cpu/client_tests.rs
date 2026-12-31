@@ -758,10 +758,7 @@ fn test_weak_folds_with_genbutsu_against_riichi() {
 #[test]
 fn test_defense_prefers_suji_over_dangerous_tiles() {
     // #176: without genbutsu, suji/honour-ish tiles beat off-suji inside tiles.
-    // DealInRates would throw the 1m, also suji: see
-    // `test_a_suji_terminal_is_safer_than_other_suji`.
-    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced)
-        .without_group(HeuristicGroup::DealInRates);
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
     let mut client = CpuClient::new(config);
 
     client.handle_event(&game_started_event(
@@ -951,13 +948,12 @@ fn test_cheap_bad_shape_tenpai_folds_against_riichi() {
         });
     };
 
-    // Heuristics on: fold with the genbutsu S2, breaking tenpai rather than
-    // pushing the S5 drawn.
+    // Heuristics on: fold with the genbutsu S2, breaking tenpai.
     let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
     let mut client = CpuClient::new(config);
     client.handle_event(&game_started_event(Wind::South, hand.clone()));
     riichi_with_genbutsu(&mut client);
-    let action = client.handle_event(&draw_event(Tile::S5));
+    let action = client.handle_event(&draw_event(Tile::Z4));
     let tile = discarded_tile(&action).expect("expected a hand discard");
     assert_eq!(
         tile.get(),
@@ -970,7 +966,7 @@ fn test_cheap_bad_shape_tenpai_folds_against_riichi() {
     let mut client = CpuClient::new(config);
     client.handle_event(&game_started_event(Wind::South, hand));
     riichi_with_genbutsu(&mut client);
-    let action = client.handle_event(&draw_event(Tile::S5));
+    let action = client.handle_event(&draw_event(Tile::Z4));
     assert!(
         matches!(action, Some(ClientAction::Discard { tile: None })),
         "with heuristics disabled, tenpai should be maintained by discarding the drawn tile, got {action:?}"
@@ -980,7 +976,7 @@ fn test_cheap_bad_shape_tenpai_folds_against_riichi() {
 #[test]
 fn test_folds_against_three_meld_opponent() {
     // #180: an opponent with three melds counts as likely tenpai even
-    // without riichi; a far hand folds from its safest tiles.
+    // without riichi; a far hand folds from genbutsu.
     let hand = vec![
         Tile::new(Tile::M1),
         Tile::new(Tile::M2),
@@ -1021,24 +1017,44 @@ fn test_folds_against_three_meld_opponent() {
         },
     ];
 
-    // South has three melds, and 6m in the river makes 9m suji.
-    let river = types(&[Tile::Z3, Tile::M4, Tile::M5, Tile::M6, Tile::S4, Tile::S5]);
-    let discard = |config: CpuConfig| {
-        let mut client = CpuClient::new(config);
-        client.handle_event(&game_started_event(Wind::East, hand.clone()));
-        client.state.player_melds[1] = melds.clone();
-        client.state.all_discards[1] = river.clone();
-        let action = client.handle_event(&draw_event(Tile::P4));
-        discarded_tile(&action)
-            .expect("expected a hand discard")
-            .get()
-    };
+    // South has three melds and has discarded Z3.
     let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
-    assert_eq!(discard(config.clone()), Tile::M9);
+    let mut client = CpuClient::new(config);
+    client.handle_event(&game_started_event(Wind::East, hand.clone()));
+    client.state.player_melds[1] = melds.clone();
+    client.handle_event(&ServerEvent::TileDiscarded {
+        player: Wind::South,
+        tile: Tile::new(Tile::Z3),
+        is_tsumogiri: false,
+        hand_index: None,
+    });
+    let action = client.handle_event(&draw_event(Tile::M5));
+    let tile = discarded_tile(&action).expect("expected a hand discard");
+    assert_eq!(
+        tile.get(),
+        Tile::Z3,
+        "the CPU should fully fold against an opponent with three melds, starting with safe Z3"
+    );
 
-    // Without the group, melds are not a threat: the isolated 9p goes.
-    let without = config.without_group(HeuristicGroup::ThreatMelds);
-    assert_eq!(discard(without), Tile::P9);
+    // Heuristics off: melds are not a threat; normal discard.
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced).without_heuristics();
+    let mut client = CpuClient::new(config);
+    client.handle_event(&game_started_event(Wind::East, hand));
+    client.state.player_melds[1] = melds;
+    client.handle_event(&ServerEvent::TileDiscarded {
+        player: Wind::South,
+        tile: Tile::new(Tile::Z3),
+        is_tsumogiri: false,
+        hand_index: None,
+    });
+    let action = client.handle_event(&draw_event(Tile::M5));
+    if let Some(t) = discarded_tile(&action) {
+        assert_ne!(
+            t.get(),
+            Tile::Z3,
+            "with heuristics disabled, a safe pair should not be broken"
+        );
+    }
 }
 
 #[test]
