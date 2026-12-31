@@ -182,18 +182,23 @@ impl<'a> Lookahead<'a> {
         // A win without a yaku is none.
         wins.retain(|&(_, points)| points > 0.0);
 
-        let chance = wins.iter().map(|(chance, _)| chance).sum::<f64>()
-            + steps.iter().map(|(chance, _)| chance).sum::<f64>();
         let mut expected = vec![0.0; turns + 1];
         for turn in 1..=turns {
             let as_it_is = expected[turn - 1];
-            let won: f64 = wins.iter().map(|(chance, points)| chance * points).sum();
-            let advanced: f64 = steps
+            // A step that gains nothing, such as a call that cannot be made,
+            // is not taken and leaves the turn to the others.
+            let taken = steps
                 .iter()
-                .map(|(chance, points)| chance * points[turn - 1].max(as_it_is))
-                .sum();
-            expected[turn] =
-                (won + advanced + (1.0 - chance).max(0.0) * as_it_is) / chance.max(1.0);
+                .map(|(chance, points)| (*chance, points[turn - 1]))
+                .filter(|&(_, points)| points > as_it_is);
+            let (chance, gain) = wins
+                .iter()
+                .copied()
+                .chain(taken)
+                .fold((0.0_f64, 0.0), |(sum, gain), (chance, points)| {
+                    (sum + chance, gain + chance * (points - as_it_is))
+                });
+            expected[turn] = as_it_is + gain / chance.max(1.0);
         }
         self.expected.insert(key, expected.clone());
         expected
@@ -552,14 +557,18 @@ mod tests {
     }
 
     /// The points to expect with 0, 1, … turns left, when a turn brings, with
-    /// each chance, what the function says for the turns then left.
+    /// each chance, what the function says for the turns then left, unless the
+    /// hand as it is expects more.
     type Event<'a> = (f64, &'a dyn Fn(usize) -> f64);
     fn over_turns(events: &[Event], turns: usize) -> Vec<f64> {
         let mut expected = vec![0.0];
         for turn in 1..=turns {
+            let as_it_is = expected[turn - 1];
             let chance: f64 = events.iter().map(|(chance, _)| chance).sum();
-            let brought: f64 = events.iter().map(|(c, points)| c * points(turn - 1)).sum();
-            expected.push(brought + (1.0 - chance) * expected[turn - 1]);
+            assert!(chance <= 1.0, "{chance}");
+            let brought = |(chance, points): &Event| chance * points(turn - 1).max(as_it_is);
+            let brought: f64 = events.iter().map(brought).sum();
+            expected.push(brought + (1.0 - chance) * as_it_is);
         }
         expected
     }
@@ -662,6 +671,36 @@ mod tests {
         let hand = state.my_hand.clone();
         let five = Tile::P5 as usize;
         assert_eq!(lookahead.after_chi(&hand, five, 0, 5), vec![0.0; 6]);
+    }
+
+    #[test]
+    fn calls_that_cannot_be_made_take_no_share_of_a_turn() {
+        // PR #469 review: 46 of the 78 unseen tiles advance the hand, but
+        // there is no pair for a pon, and a chi takes only the 2, 5 and 8 of
+        // either suit. Counting every tile as callable brings more than one
+        // event a turn.
+        let (mut state, _) = holding("34567p34567s");
+        state.player_melds[1] = vec![white()];
+        state.remaining_tiles = 24;
+        let characters = (Tile::M1..=Tile::M9).chain([Tile::Z1, Tile::Z2]);
+        state.all_discards[2] = characters.flat_map(|kind| [Tile::new(kind); 4]).collect();
+        state.all_discards[3] = vec![Tile::new(Tile::Z3)];
+        let unseen = 78.0;
+        // A pair of 3, 4, 6 or 7 leaves a wait on three kinds, a second run
+        // one on either end of four tiles.
+        let tenpai = |waits: f64| {
+            let draw = waits / unseen;
+            over_turns(&[(draw, &|_| 1100.0), (draw, &|_| 1000.0)], 6)
+        };
+        let (three_kinds, two_ends) = (tenpai(11.0), tenpai(6.0));
+        let expected = over_turns(
+            &[
+                (24.0 / unseen, &|turns| three_kinds[turns]),
+                (22.0 * (5.0 / 3.0) / unseen, &|turns| two_ends[turns]),
+            ],
+            6,
+        );
+        assert_near(expected_points(&state, 1), expected[6]);
     }
 
     #[test]
