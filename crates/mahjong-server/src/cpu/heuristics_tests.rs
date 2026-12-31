@@ -21,16 +21,10 @@ fn make_candidate(tile_type: u32) -> DiscardCandidate {
 
 fn fixed_bonus_heuristic(
     name: &'static str,
-    min_level: CpuLevel,
     group: HeuristicGroup,
     apply: fn(&DiscardContext, &DiscardCandidate) -> f64,
 ) -> DiscardHeuristic {
-    DiscardHeuristic {
-        name,
-        min_level,
-        group,
-        apply,
-    }
+    DiscardHeuristic { name, group, apply }
 }
 
 #[test]
@@ -52,24 +46,9 @@ fn test_registry_returns_zero_when_disabled() {
 #[test]
 fn test_level_gating() {
     let heuristics = [
-        fixed_bonus_heuristic(
-            "weak-rule",
-            CpuLevel::Weak,
-            HeuristicGroup::IsolatedFirst,
-            |_, _| 1.0,
-        ),
-        fixed_bonus_heuristic(
-            "normal-rule",
-            CpuLevel::Normal,
-            HeuristicGroup::FiveBlock,
-            |_, _| 10.0,
-        ),
-        fixed_bonus_heuristic(
-            "strong-rule",
-            CpuLevel::Strong,
-            HeuristicGroup::ExcessPairs,
-            |_, _| 100.0,
-        ),
+        fixed_bonus_heuristic("weak-rule", HeuristicGroup::IsolatedFirst, |_, _| 1.0),
+        fixed_bonus_heuristic("normal-rule", HeuristicGroup::FiveBlock, |_, _| 10.0),
+        fixed_bonus_heuristic("strong-rule", HeuristicGroup::ExcessPairs, |_, _| 100.0),
     ];
     let state = CpuGameState::new();
     let candidate = make_candidate(Tile::M1);
@@ -110,7 +89,6 @@ fn test_heuristics_disabled_config_returns_zero() {
     // heuristics_enabled=false disables everything (A/B baseline).
     let heuristics = [fixed_bonus_heuristic(
         "weak-rule",
-        CpuLevel::Weak,
         HeuristicGroup::IsolatedFirst,
         |_, _| 1.0,
     )];
@@ -123,6 +101,43 @@ fn test_heuristics_disabled_config_returns_zero() {
     };
     let candidate = make_candidate(Tile::M1);
     assert_eq!(discard_adjustment_with(&heuristics, &ctx, &candidate), 0.0);
+}
+
+// --- Tiers ---
+
+#[test]
+fn test_each_level_plays_the_tiers_up_to_its_own() {
+    use HeuristicTier::{Advanced, Basic, Common};
+    for (level, tiers) in [
+        (CpuLevel::Weak, &[Basic][..]),
+        (CpuLevel::Normal, &[Basic, Common]),
+        (CpuLevel::Strong, &[Basic, Common, Advanced]),
+    ] {
+        let config = CpuConfig::new(level, CpuPersonality::Balanced);
+        for &group in HeuristicGroup::ALL {
+            let on = !HeuristicGroup::OFF_BY_DEFAULT.contains(&group);
+            let played = tiers.contains(&group.tier());
+            assert_eq!(config.uses(group), on && played, "{level:?} {group:?}");
+            // Switching a group on does not lift a level above itself.
+            let switched_on = config.clone().with_group(group);
+            assert_eq!(switched_on.uses(group), played, "{level:?} {group:?}");
+        }
+    }
+}
+
+#[test]
+fn test_looking_ahead_and_deal_in_rates_are_for_strong_only() {
+    // Weak and normal must not grow too strong for the people they play:
+    // what takes calculation or statistics stays with strong.
+    for group in [
+        HeuristicGroup::SecondAcceptance,
+        HeuristicGroup::PointsAhead,
+        HeuristicGroup::WorthwhileCall,
+        HeuristicGroup::RiskyPush,
+        HeuristicGroup::DealInRates,
+    ] {
+        assert_eq!(group.tier(), HeuristicTier::Advanced, "{group:?}");
+    }
 }
 
 // --- Switching off one heuristic group ---
@@ -172,18 +187,8 @@ fn test_without_heuristics_switches_off_every_group() {
 #[test]
 fn test_switched_off_group_is_skipped_in_discard_adjustment() {
     let heuristics = [
-        fixed_bonus_heuristic(
-            "dora-rule",
-            CpuLevel::Weak,
-            HeuristicGroup::ProtectDora,
-            |_, _| 1.0,
-        ),
-        fixed_bonus_heuristic(
-            "pair-rule",
-            CpuLevel::Weak,
-            HeuristicGroup::SolePair,
-            |_, _| 10.0,
-        ),
+        fixed_bonus_heuristic("dora-rule", HeuristicGroup::ProtectDora, |_, _| 1.0),
+        fixed_bonus_heuristic("pair-rule", HeuristicGroup::SolePair, |_, _| 10.0),
     ];
     let state = CpuGameState::new();
     let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
@@ -216,16 +221,10 @@ fn test_group_that_is_off_is_not_computed() {
     let heuristics = [
         fixed_bonus_heuristic(
             "dora-acceptance",
-            CpuLevel::Weak,
             HeuristicGroup::DoraAcceptance,
             counted_bonus,
         ),
-        fixed_bonus_heuristic(
-            "pair-rule",
-            CpuLevel::Weak,
-            HeuristicGroup::SolePair,
-            counted_bonus,
-        ),
+        fixed_bonus_heuristic("pair-rule", HeuristicGroup::SolePair, counted_bonus),
     ];
     let state = CpuGameState::new();
     let candidate = make_candidate(Tile::M1);
@@ -2870,7 +2869,6 @@ fn test_heuristic_can_reference_candidate_and_context() {
     // A heuristic may read both the candidate and the context.
     let heuristics = [fixed_bonus_heuristic(
         "honour-in-defense",
-        CpuLevel::Weak,
         HeuristicGroup::Betaori,
         |ctx, c| {
             if !ctx.attacking && c.tile.get() >= 27 {
@@ -3281,7 +3279,7 @@ fn test_push_safety_counts_only_while_pushing_into_a_threat() {
 #[test]
 fn test_yakuman_guard_keeps_the_third_live_dragon() {
     // #415: West has called White and Green; a live Red feeds Big Dragons.
-    let config = CpuConfig::new(CpuLevel::Weak, CpuPersonality::Balanced);
+    let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
     let mut state = CpuGameState::new();
     state.my_seat_wind = Wind::South;
     state.player_melds[2] = vec![pon_meld(Tile::Z5), pon_meld(Tile::Z6)];
@@ -5038,7 +5036,6 @@ fn test_thirteen_orphans_give_up_is_recorded_under_route_lock_only() {
     stiff.my_drawn = Some(Tile::new(Tile::Z4));
     let route_lock = [fixed_bonus_heuristic(
         "follow-hand-route",
-        CpuLevel::Normal,
         HeuristicGroup::RouteLock,
         route_lock_bonus,
     )];
@@ -5684,14 +5681,14 @@ fn losing_chi_state() -> CpuGameState {
 #[test]
 fn test_no_call_that_lowers_the_points_to_expect() {
     let state = losing_chi_state();
-    for level in [CpuLevel::Normal, CpuLevel::Strong] {
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    assert_eq!(losing_chi(&state, &config), CallJudgement::Forbid);
+    let without = config.without_group(HeuristicGroup::WorthwhileCall);
+    assert_eq!(losing_chi(&state, &without), CallJudgement::Neutral);
+    for level in [CpuLevel::Weak, CpuLevel::Normal] {
         let config = CpuConfig::new(level, CpuPersonality::Balanced);
-        assert_eq!(losing_chi(&state, &config), CallJudgement::Forbid);
-        let without = config.without_group(HeuristicGroup::WorthwhileCall);
-        assert_eq!(losing_chi(&state, &without), CallJudgement::Neutral);
+        assert_eq!(losing_chi(&state, &config), CallJudgement::Neutral);
     }
-    let weak = CpuConfig::new(CpuLevel::Weak, CpuPersonality::Balanced);
-    assert_eq!(losing_chi(&state, &weak), CallJudgement::Neutral);
 }
 
 #[test]

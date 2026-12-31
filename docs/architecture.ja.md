@@ -181,11 +181,22 @@ let accepted: bool = driver.handle_action(seat, action);
 | [`state.rs`](../crates/mahjong-server/src/cpu/state.rs) | イベント列から組み立て直す `CpuGameState`。その席の人間が知り得る情報しか持ちません。これがこのクレートの「イカサマをしない」保証です。 |
 | [`evaluator.rs`](../crates/mahjong-server/src/cpu/evaluator.rs) | 打牌候補ごとの評価。打った後のシャンテン数、受け入れ、推定打点。 |
 | [`lookahead.rs`](../crates/mahjong-server/src/cpu/lookahead.rs) | 聴牌の 1〜2 手前の手が、これから何点あがれるか。有効なツモを先まで進め、行き着く聴牌の打点を合計します。鳴くかどうかを決めるときは、どれだけ早くあがれるかも計算に入れます。 |
-| [`heuristics.rs`](../crates/mahjong-server/src/cpu/heuristics.rs) | 人間的な打牌のセオリーを、候補への加点・減点として表現します。各セオリーは `DISCARD_HEURISTICS` に登録された `DiscardHeuristic` で、CPU のレベルで有効なものだけが適用されます。分岐の山ではなくこのレジストリ方式にしていることが、レベル別の切り替えとセオリー単位のテストを可能にしています。また、各セオリーはいずれかの `HeuristicGroup` に属しており、`CpuConfig::without_group` でそのグループだけを外して効果を測れます。外した CPU より弱かったグループは `HeuristicGroup::OFF_BY_DEFAULT` に残してあり、`CpuConfig::with_group` で有効にしない限り使われません。 |
+| [`heuristics.rs`](../crates/mahjong-server/src/cpu/heuristics.rs) | 人間的な打牌のセオリーを、候補への加点・減点として表現します。各セオリーは `DISCARD_HEURISTICS` に登録された `DiscardHeuristic` です。分岐の山ではなくこのレジストリ方式にしていることが、レベル別の切り替えとセオリー単位のテストを可能にしています。各セオリーはいずれかの `HeuristicGroup` に属しており、どのレベルが使うかはグループの `HeuristicTier` で決まります（後述）。`CpuConfig::without_group` でそのグループだけを外して効果を測れます。外した CPU より弱かったグループは `HeuristicGroup::OFF_BY_DEFAULT` に残してあり、`CpuConfig::with_group` で有効にしない限り使われません。 |
 | [`yaku_route.rs`](../crates/mahjong-server/src/cpu/yaku_route.rs) | 副露した手が、役のある聴牌まであと何手か。副露した手は立直で役を付けられないためです。 |
 | [`aim.rs`](../crates/mahjong-server/src/cpu/aim.rs) | 強い CPU が配牌から役を決めて狙うこと（`YakuAim`）と、七対子・国士無双を一度選んだら崩さないこと（`FormAim`）。どちらのグループも既定では無効です。あわせて、手がそれぞれの役まであと何手かを数えます。 |
 | [`defense.rs`](../crates/mahjong-server/src/cpu/defense.rs) | 牌の安全度（現物、筋、壁、字牌、端牌。「強い」は実測の放銃率による）と、相手ごとの脅威モデル（立直、副露、染め手の気配、役満の気配）の組み合わせ。 |
 | [`personalities.rs`](../crates/mahjong-server/src/cpu/personalities.rs) | 各性格の背後にあるパラメータ一式。 |
+
+`HeuristicGroup` は宣言のところで `HeuristicTier`（段階）を指定し、各レベルは自分の
+段階とそれより下の段階のグループを使います。「強い」はいくら強くしてもかまいませんが、
+「弱い」と「普通」は対戦して楽しい強さに留める必要があります。そのため新しいセオリーは、
+一般に広く使われているものでない限り「高度」に置いてください。
+
+| 段階 | レベル | 何を置くか |
+|---|---|---|
+| 基本（`Basic`） | 弱い・普通・強い | 初心者が最初に覚えること。孤立した字牌・端牌から切る、両面とドラを残す、役のない鳴きをしない、役牌のポン、役なし聴牌や好形での立直、聴牌から遠いときの現物でのオリ。 |
+| 一般（`Common`） | 普通・強い | 一般に広く使われること。5 ブロック、七対子と標準形の選択、受け入れ枚数、ワンチャンスとドラ周辺、副露・染め手・役満の気配の読み、安い手のオリ、遠い鳴きをしない、満貫のダマテン、形式聴牌、着順の考慮。 |
+| 高度（`Advanced`） | 強い | 計算や統計が要ること。2 手先の受け入れ、打牌や鳴きで見込める打点、実測の放銃率、狭い手で危険牌を押さない判断、形を残しながらのオリ。 |
 
 CPU の打ち方を変えたいときは、ほぼ常に、他所に分岐を足すのではなく
 `heuristics.rs` に新しい `DiscardHeuristic` を追加するのが正解です。検証には

@@ -17,7 +17,7 @@ use mahjong_core::hand_info::meld::{Meld, MeldType};
 use mahjong_core::tile::Tile;
 use mahjong_core::winning_hand::name::Form;
 
-use super::client::{CpuConfig, CpuLevel};
+use super::client::CpuConfig;
 use super::defense::ORPHAN_TYPES;
 use super::evaluator::DiscardCandidate;
 use super::heuristics::{CallContext, DiscardContext, HeuristicGroup, preferred_form};
@@ -183,14 +183,13 @@ pub(crate) fn active_aim(state: &CpuGameState, config: &CpuConfig) -> Option<Aim
         Aim::Yaku(_) => HeuristicGroup::YakuAim,
         Aim::SevenPairs | Aim::ThirteenOrphans => HeuristicGroup::FormAim,
     };
-    (config.level >= CpuLevel::Strong && config.applies(group)).then_some(aim)
+    config.applies(group).then_some(aim)
 }
 
 /// Whether the CPU chooses an aim at all: strong and up, with either
 /// group switched on.
 pub(crate) fn aims(config: &CpuConfig) -> bool {
-    config.level >= CpuLevel::Strong
-        && (config.uses(HeuristicGroup::YakuAim) || config.uses(HeuristicGroup::FormAim))
+    config.uses(HeuristicGroup::YakuAim) || config.uses(HeuristicGroup::FormAim)
 }
 
 /// Whether a call keeps the aim: `None` without one, `Some(false)` for a

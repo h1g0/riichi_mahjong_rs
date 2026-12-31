@@ -181,11 +181,22 @@ high-value / defensive), and it plays through the protocol like anyone else.
 | [`state.rs`](../crates/mahjong-server/src/cpu/state.rs) | `CpuGameState`, rebuilt from the event stream. It holds only what a human at that seat would know — this is the crate's honesty guarantee. |
 | [`evaluator.rs`](../crates/mahjong-server/src/cpu/evaluator.rs) | For each possible discard: resulting shanten, tile acceptance, and estimated hand value. |
 | [`lookahead.rs`](../crates/mahjong-server/src/cpu/lookahead.rs) | What a hand one or two steps from tenpai can still win: its useful draws played out, the points of the tenpais they lead to, and, to judge a call, how soon the hand wins them. |
-| [`heuristics.rs`](../crates/mahjong-server/src/cpu/heuristics.rs) | Human-style discard wisdom as score adjustments on candidates. Each heuristic is a `DiscardHeuristic` registered in `DISCARD_HEURISTICS`, and only the ones enabled for the CPU's level apply — that registry, rather than a pile of branches, is what makes per-level toggling and per-heuristic testing possible. Every heuristic also belongs to a `HeuristicGroup`, which `CpuConfig::without_group` switches off on its own to measure what it contributes. Groups that measured weaker than the CPU without them stay in `HeuristicGroup::OFF_BY_DEFAULT`, off unless `CpuConfig::with_group` switches them on. |
+| [`heuristics.rs`](../crates/mahjong-server/src/cpu/heuristics.rs) | Human-style discard wisdom as score adjustments on candidates. Each heuristic is a `DiscardHeuristic` registered in `DISCARD_HEURISTICS` — that registry, rather than a pile of branches, is what makes per-level toggling and per-heuristic testing possible. Every heuristic belongs to a `HeuristicGroup`, whose `HeuristicTier` says which levels play it (see below) and which `CpuConfig::without_group` switches off on its own to measure what it contributes. Groups that measured weaker than the CPU without them stay in `HeuristicGroup::OFF_BY_DEFAULT`, off unless `CpuConfig::with_group` switches them on. |
 | [`yaku_route.rs`](../crates/mahjong-server/src/cpu/yaku_route.rs) | How far an open hand is from a tenpai that carries a yaku, since an open hand cannot fall back on riichi. |
 | [`aim.rs`](../crates/mahjong-server/src/cpu/aim.rs) | Aiming for a yaku chosen from the starting hand (`YakuAim`), and keeping seven pairs or Thirteen Orphans once chosen (`FormAim`), for a strong CPU; both groups are off by default. Also how far a hand is from each such yaku. |
 | [`defense.rs`](../crates/mahjong-server/src/cpu/defense.rs) | Tile safety (genbutsu, suji, walls, honours, terminals), rated by measured deal-in rates at the strong level, combined with threat models per opponent: riichi, melds, flush signs, yakuman signs. |
 | [`personalities.rs`](../crates/mahjong-server/src/cpu/personalities.rs) | The parameter set behind each personality. |
+
+Each `HeuristicGroup` names its `HeuristicTier` where it is declared, and a level
+plays the groups of its own tier and of those below. Strong may become as strong
+as it can, but weak and normal must stay fun to play against, so a new heuristic
+starts in the advanced tier unless people commonly play by it:
+
+| Tier | Levels | What belongs there |
+|---|---|---|
+| Basic | weak, normal, strong | What a beginner learns first: isolated honours and terminals go first, two-sided shapes and dora stay, no call without a yaku, value-honour pons, riichi on a yakuless or good wait, folding from genbutsu when far from tenpai. |
+| Common | normal, strong | What people commonly play by: five blocks, seven pairs or the standard form, counting the tiles a hand can draw, one-chance and dora neighbours, reading melds, flushes and yakuman signs, folding cheap hands, no calls far from tenpai, damaten on a mangan, formal tenpai, placement. |
+| Advanced | strong | What takes calculation or statistics: looking two draws ahead, the points a discard or a call can expect, measured deal-in rates, folding a narrow hand rather than pushing a dangerous tile, keeping the shape while folding. |
 
 To change how the CPU plays, you almost always want a new `DiscardHeuristic` in
 `heuristics.rs` rather than a branch elsewhere. Validate with the simulation

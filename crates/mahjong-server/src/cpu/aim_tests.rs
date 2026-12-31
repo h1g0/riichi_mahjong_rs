@@ -3,7 +3,7 @@ use mahjong_core::hand::Hand;
 use mahjong_core::hand_info::hand_analyzer::{calc_shanten_number, calc_shanten_number_by_form};
 use mahjong_core::tile::{TileType, Wind};
 
-use crate::cpu::client::CpuPersonality;
+use crate::cpu::client::{CpuLevel, CpuPersonality};
 use crate::cpu::heuristics::{CallJudgement, judge_chi, judge_pon};
 
 fn tiles(types: &[TileType]) -> Vec<Tile> {

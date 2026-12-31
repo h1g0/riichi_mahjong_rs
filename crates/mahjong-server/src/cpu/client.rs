@@ -21,15 +21,15 @@ use super::yaku_route;
 
 /// CPU skill level.
 ///
-/// Ordered `Weak < Normal < Strong`; heuristics use the ordering for
-/// their "weak and up" / "normal and up" activation thresholds.
+/// Ordered `Weak < Normal < Strong`. Each level plays the heuristics of its
+/// own [`HeuristicTier`](heuristics::HeuristicTier) and of the tiers below.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum CpuLevel {
-    /// Beginner: shanten only, no defense, makes mistakes
+    /// Beginner: shanten and basic heuristics, makes mistakes
     Weak,
-    /// Intermediate: tile acceptance, basic defense
+    /// Intermediate: also tile acceptance and common heuristics
     Normal,
-    /// Advanced: value estimation and suji/wall/genbutsu defense
+    /// Advanced: also hand value and advanced heuristics
     Strong,
 }
 
@@ -238,12 +238,15 @@ impl CpuConfig {
         self
     }
 
-    /// Whether `group` applies: heuristics are enabled and the group is on.
+    /// Whether `group` applies: heuristics are enabled, the level reaches
+    /// the group's [tier](HeuristicGroup::tier), and the group is on.
     /// A group is on unless it is in [`HeuristicGroup::OFF_BY_DEFAULT`] or
     /// switched off with [`CpuConfig::without_group`], and
     /// [`CpuConfig::with_group`] switches it back on.
     pub fn uses(&self, group: HeuristicGroup) -> bool {
-        self.heuristics_enabled && self.disabled_groups & group_bit(group) == 0
+        self.heuristics_enabled
+            && self.level >= group.tier().min_level()
+            && self.disabled_groups & group_bit(group) == 0
     }
 
     /// The same answer as [`CpuConfig::uses`], for a rule whose own
@@ -948,9 +951,7 @@ impl CpuClient {
                     || self.config.personality == CpuPersonality::Speedy
                     || params.call_aggressiveness >= 0.5
                 {
-                    if !(self.config.level >= CpuLevel::Normal
-                        && self.config.uses(HeuristicGroup::LiveTileCalls))
-                    {
+                    if !self.config.uses(HeuristicGroup::LiveTileCalls) {
                         return Some(opt);
                     }
                     taken.push(opt);
