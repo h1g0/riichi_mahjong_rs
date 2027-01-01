@@ -1004,7 +1004,8 @@ fn late_cheap_tenpai(config: CpuConfig, riichis: usize) -> CpuClient {
         .enumerate()
     {
         discard_most_suji(&mut client, player);
-        scores[index + 2] = 24000;
+        // Scores are in seat order, and our South hand sits in seat 0.
+        scores[index + 1] = 24000;
         // Each declaration adds its stick to the ones on the table.
         client.handle_event(&ServerEvent::PlayerRiichi {
             player,
@@ -1103,6 +1104,30 @@ fn test_strong_keeps_a_cheap_tenpai_against_one_riichi() {
     assert!(!keeps(&defensive, 1, false));
     let normal = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
     assert!(!keeps(&normal, 1, false));
+}
+
+#[test]
+fn test_late_cheap_riichi_comes_before_the_fold_against_two_threats() {
+    // Review of #475: a riichi is decided before the fold, so where the hand
+    // can still declare one, three melds next to a riichi do not stop it.
+    let action = |config: CpuConfig, can_riichi| {
+        let mut client = late_cheap_tenpai(config, 1);
+        client.state.player_melds[3] = three_pons();
+        client.handle_event(&late_draw_event(Tile::P5, 28, can_riichi))
+    };
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    assert!(matches!(
+        action(strong.clone(), true),
+        Some(ClientAction::Riichi { tile: None })
+    ));
+    // It folds without the chance to declare, or without the group.
+    let without = strong
+        .clone()
+        .without_group(HeuristicGroup::LateCheapRiichi);
+    for folded in [action(strong, false), action(without, true)] {
+        let tile = discarded_tile(&folded).expect("expected a fold from the hand");
+        assert_eq!(tile.get(), Tile::S2);
+    }
 }
 
 #[test]
