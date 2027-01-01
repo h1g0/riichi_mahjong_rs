@@ -973,6 +973,197 @@ fn test_cheap_bad_shape_tenpai_folds_against_riichi() {
     );
 }
 
+/// A CPU at turn 11 with a cheap closed wait on 7m, after West and North, or
+/// only the first `riichis` of them, have declared riichi. They have discarded
+/// 2s and most other suji, but none that makes a middle circle tile safe.
+fn late_cheap_tenpai(config: CpuConfig, riichis: usize) -> CpuClient {
+    let mut client = CpuClient::new(config);
+    client.handle_event(&game_started_event(
+        Wind::South,
+        types(&[
+            Tile::M2,
+            Tile::M3,
+            Tile::M4,
+            Tile::P4,
+            Tile::P5,
+            Tile::P6,
+            Tile::S4,
+            Tile::S5,
+            Tile::S6,
+            Tile::M6,
+            Tile::M8,
+            Tile::S2,
+            Tile::S2,
+        ]),
+    ));
+    client.state.all_discards[1] = vec![Tile::new(Tile::Z1); 10];
+    let mut scores = [25000; 4];
+    for (index, player) in [Wind::West, Wind::North]
+        .into_iter()
+        .take(riichis)
+        .enumerate()
+    {
+        discard_most_suji(&mut client, player);
+        // Scores are in seat order, and our South hand sits in seat 0.
+        scores[index + 1] = 24000;
+        // Each declaration adds its stick to the ones on the table.
+        client.handle_event(&ServerEvent::PlayerRiichi {
+            player,
+            scores,
+            riichi_sticks: index + 1,
+        });
+    }
+    client
+}
+
+/// Makes `player` discard 2s and most suji, but leave middle circles open.
+fn discard_most_suji(client: &mut CpuClient, player: Wind) {
+    for tile in [
+        Tile::S2,
+        Tile::S4,
+        Tile::S5,
+        Tile::S6,
+        Tile::M4,
+        Tile::M5,
+        Tile::M6,
+    ] {
+        client.handle_event(&ServerEvent::TileDiscarded {
+            player,
+            tile: Tile::new(tile),
+            is_tsumogiri: false,
+            hand_index: None,
+        });
+    }
+}
+
+fn late_draw_event(tile: u32, remaining_tiles: usize, can_riichi: bool) -> ServerEvent {
+    ServerEvent::TileDrawn {
+        tile: Tile::new(tile),
+        remaining_tiles,
+        can_tsumo: false,
+        can_riichi,
+        is_furiten: false,
+    }
+}
+
+/// Three pons, enough to count as a threat without a riichi (#180).
+fn three_pons() -> Vec<Meld> {
+    [Tile::Z5, Tile::M1, Tile::S9]
+        .map(|tile| Meld {
+            tiles: vec![Tile::new(tile); 3],
+            category: MeldType::Pon,
+            from: MeldFrom::Unknown,
+            called_tile: Some(Tile::new(tile)),
+        })
+        .into()
+}
+
+#[test]
+fn test_strong_declares_a_late_cheap_riichi() {
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let declares = |config: &CpuConfig, riichis, remaining| {
+        let mut client = late_cheap_tenpai(config.clone(), riichis);
+        let action = client.handle_event(&late_draw_event(Tile::Z4, remaining, true));
+        matches!(action, Some(ClientAction::Riichi { .. }))
+    };
+    assert!(declares(&strong, 0, 28));
+    assert!(declares(&strong, 1, 28));
+    // Two riichis, or few draws left, hold a balanced CPU back.
+    assert!(!declares(&strong, 2, 28));
+    assert!(!declares(&strong, 0, 8));
+
+    let normal = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    assert!(!declares(&normal, 0, 28));
+}
+
+#[test]
+fn test_strong_keeps_a_cheap_tenpai_against_one_riichi() {
+    let keeps = |config: &CpuConfig, riichis, melded: bool| {
+        let mut client = late_cheap_tenpai(config.clone(), riichis);
+        if melded {
+            client.state.player_melds[3] = three_pons();
+        }
+        // No discard of the riichi players makes 5p any safer.
+        let action = client.handle_event(&late_draw_event(Tile::P5, 28, false));
+        matches!(action, Some(ClientAction::Discard { tile: None }))
+    };
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let without = strong
+        .clone()
+        .without_group(HeuristicGroup::CheapTenpaiPush);
+    assert!(keeps(&strong, 1, false));
+    assert!(!keeps(&without, 1, false));
+    // A second threat next to the riichi folds the hand.
+    assert!(!keeps(&strong, 1, true));
+    // Review of #475: two riichis put 2,000 points on the table, for which
+    // #191 keeps the hand with or without this group.
+    assert!(keeps(&strong, 2, false));
+    assert!(keeps(&without, 2, false));
+
+    let defensive = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Defensive);
+    assert!(!keeps(&defensive, 1, false));
+    let normal = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    assert!(!keeps(&normal, 1, false));
+}
+
+#[test]
+fn test_late_cheap_riichi_comes_before_the_fold_against_two_threats() {
+    // Review of #475: a riichi is decided before the fold, so where the hand
+    // can still declare one, three melds next to a riichi do not stop it.
+    let action = |config: CpuConfig, can_riichi| {
+        let mut client = late_cheap_tenpai(config, 1);
+        client.state.player_melds[3] = three_pons();
+        client.handle_event(&late_draw_event(Tile::P5, 28, can_riichi))
+    };
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    assert!(matches!(
+        action(strong.clone(), true),
+        Some(ClientAction::Riichi { tile: None })
+    ));
+    // It folds without the chance to declare, or without the group.
+    let without = strong
+        .clone()
+        .without_group(HeuristicGroup::LateCheapRiichi);
+    for folded in [action(strong, false), action(without, true)] {
+        let tile = discarded_tile(&folded).expect("expected a fold from the hand");
+        assert_eq!(tile.get(), Tile::S2);
+    }
+}
+
+#[test]
+fn test_cheap_tenpai_push_needs_a_riichi() {
+    // Review of #475: an opponent with three melds is a threat too, but the
+    // group is for a riichi, and leaves the fold against melds alone.
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let mut client = CpuClient::new(config);
+    client.handle_event(&game_started_event(
+        Wind::South,
+        types(&[
+            Tile::M6,
+            Tile::M8,
+            Tile::P4,
+            Tile::P5,
+            Tile::P6,
+            Tile::S2,
+            Tile::S2,
+            Tile::S4,
+            Tile::S5,
+            Tile::S6,
+        ]),
+    ));
+    client.state.player_melds[1] = vec![Meld {
+        tiles: types(&[Tile::M2, Tile::M3, Tile::M4]),
+        category: MeldType::Chi,
+        from: MeldFrom::Previous,
+        called_tile: Some(Tile::new(Tile::M2)),
+    }];
+    client.state.player_melds[2] = three_pons();
+    discard_most_suji(&mut client, Wind::West);
+    let action = client.handle_event(&late_draw_event(Tile::P5, 28, false));
+    let tile = discarded_tile(&action).expect("expected a fold from the hand");
+    assert_eq!(tile.get(), Tile::M6);
+}
+
 #[test]
 fn test_folds_against_three_meld_opponent() {
     // #180: an opponent with three melds counts as likely tenpai even

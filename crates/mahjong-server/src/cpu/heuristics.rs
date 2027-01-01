@@ -221,6 +221,13 @@ heuristic_groups! {
     /// honours and terminals come out more often than middle tiles, and by
     /// the points of the hand, in place of [`Self::RiichiTileWaits`]'s count.
     WaitKinds => Advanced,
+    /// Leave a cheap bad-shape tenpai late in the hand to the personality,
+    /// in place of [`Self::CheapBadShapeRiichi`]'s damaten, unless the wait
+    /// is furiten or hardly any winning tile is left.
+    LateCheapRiichi => Advanced,
+    /// Keep a cheap bad-shape tenpai against a riichi that is the only
+    /// threat, which [`Self::PushFold`] folds. Defensive CPUs are exempt.
+    CheapTenpaiPush => Advanced,
     // The groups below are off by default; see `OFF_BY_DEFAULT`.
     /// Keep one safe tile until tenpai, for the first discard after a
     /// riichi (#400). Off by default.
@@ -2620,7 +2627,8 @@ fn widest_winning_wait(state: &CpuGameState, all_tiles: &[Tile], melds: &[Meld])
 ///   threat; fold a bad-shape cheap hand (tenpai used to push
 ///   unconditionally). The dealer defers to the legacy judgement against
 ///   a single threat because continuation has value (#190); big table
-///   stakes raise the value of a cheap tenpai (#191, strong).
+///   stakes raise the value of a cheap tenpai (#191, strong), as two
+///   riichis always do; strong also keeps one against a single riichi.
 /// - A leader in the second half folds everything but a mangan-class
 ///   good-shape tenpai (#188).
 /// - 1-shanten: fold unless the hand is valuable, or the dealer's wide
@@ -2690,6 +2698,17 @@ pub fn judge_push(ctx: &CallContext, threat_count: usize) -> PushJudgement {
             if ctx.config.level >= CpuLevel::Strong
                 && stakes >= 2000
                 && ctx.config.applies(HeuristicGroup::ScoreSituation)
+            {
+                return PushJudgement::Neutral;
+            }
+            // Against one riichi and no other threat, a tenpai that can still
+            // win is worth more than the danger of keeping it. Folding it all
+            // the same is a defensive CPU's style.
+            if threat_count == 1
+                && ctx.state.opponent_in_riichi()
+                && best_waits > 0
+                && ctx.config.personality != CpuPersonality::Defensive
+                && ctx.config.applies(HeuristicGroup::CheapTenpaiPush)
             {
                 return PushJudgement::Neutral;
             }
@@ -2975,10 +2994,19 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
 
         if ctx.config.uses(HeuristicGroup::CheapBadShapeRiichi) {
             let max_han = values.iter().flatten().max().copied().unwrap_or(0);
-            // A cheap bad shape holds back mid-to-late game...
-            if max_han <= 2 && turn >= 10 && ctx.config.applies(HeuristicGroup::CheapBadShapeRiichi)
-            {
-                return RiichiJudgement::Damaten;
+            // A cheap bad shape holds back mid-to-late game. Riichi is still
+            // worth more when it can win by ron on enough tiles, so Strong
+            // leaves that to the personality, which looks at the riichis and
+            // the draws left...
+            if max_han <= 2 && turn >= 10 {
+                let can_win = wait_count >= LATE_RIICHI_MIN_WAITS
+                    && !is_furiten_after(ctx.state, &waits, target);
+                if can_win && ctx.config.applies(HeuristicGroup::LateCheapRiichi) {
+                    return RiichiJudgement::Neutral;
+                }
+                if ctx.config.applies(HeuristicGroup::CheapBadShapeRiichi) {
+                    return RiichiJudgement::Damaten;
+                }
             }
             // ...but declares in early uncontested turns (#171).
             if !opponent_riichi
@@ -2992,6 +3020,9 @@ pub fn judge_riichi(ctx: &CallContext, riichi_discard: Option<Tile>) -> RiichiJu
 
     RiichiJudgement::Neutral
 }
+
+/// Winning tiles left from which [`HeuristicGroup::LateCheapRiichi`] declares.
+const LATE_RIICHI_MIN_WAITS: u32 = 3;
 
 /// #170's value condition: every wait is worth five han or more without
 /// riichi. With [`HeuristicGroup::DamaTier`] it is instead every wait

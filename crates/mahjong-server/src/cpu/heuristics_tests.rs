@@ -1454,6 +1454,56 @@ fn test_judge_push_folds_cheap_bad_shape_tenpai() {
 }
 
 #[test]
+fn test_cheap_tenpai_push_keeps_the_hand_against_one_riichi() {
+    let mut state = riichi_state(&CHEAP_KANCHAN_TENPAI, Tile::Z4);
+    state.my_seat_wind = Wind::South; // avoid the dealer exemption
+    state.player_riichi[2] = true;
+    state.riichi_sticks = 1;
+    // One riichi, with an opponent with three melds as the second threat.
+    let judge = |config: &CpuConfig, threats: usize| {
+        let ctx = CallContext {
+            state: &state,
+            config,
+        };
+        judge_push(&ctx, threats)
+    };
+    for personality in [
+        CpuPersonality::Balanced,
+        CpuPersonality::Speedy,
+        CpuPersonality::HighValue,
+    ] {
+        let strong = CpuConfig::new(CpuLevel::Strong, personality);
+        assert_eq!(judge(&strong, 1), PushJudgement::Neutral, "{personality:?}");
+        assert_eq!(judge(&strong, 2), PushJudgement::Fold, "{personality:?}");
+        let without = strong.without_group(HeuristicGroup::CheapTenpaiPush);
+        assert_eq!(judge(&without, 1), PushJudgement::Fold, "{personality:?}");
+    }
+    // A defensive CPU folds it all the same.
+    let defensive = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Defensive);
+    assert_eq!(judge(&defensive, 1), PushJudgement::Fold);
+
+    // Nothing is left to keep once every 7m is gone.
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let folds = |state: &CpuGameState| {
+        let ctx = CallContext {
+            state,
+            config: &strong,
+        };
+        judge_push(&ctx, 1) == PushJudgement::Fold
+    };
+    let mut dead = state.clone();
+    dead.all_discards[3] = vec![Tile::new(Tile::M7); 4];
+    assert!(folds(&dead));
+
+    // Review of #475: without a riichi, the threat is an opponent's melds.
+    let mut melded = state.clone();
+    melded.player_riichi[2] = false;
+    melded.riichi_sticks = 0;
+    assert!(folds(&melded));
+    assert!(!folds(&state));
+}
+
+#[test]
 fn test_judge_push_pushes_good_shape_tenpai() {
     // #178: a good-shape tenpai pushes one riichi even when cheap.
     let mut state = riichi_state(&GOOD_SHAPE_TENPAI, Tile::Z3);
@@ -2451,6 +2501,35 @@ fn test_judge_riichi_cheap_kanchan_depends_on_turn() {
 }
 
 #[test]
+fn test_late_cheap_riichi_leaves_a_live_wait_to_the_personality() {
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    // Turn 11, waiting for 7m: `seen` copies lie in another river, and the
+    // rest of our own river is `river`.
+    let judge = |config: &CpuConfig, seen: usize, river: u32| {
+        let mut state = riichi_state(&CHEAP_KANCHAN_TENPAI, Tile::Z4);
+        state.all_discards[0] = vec![Tile::new(Tile::Z4); 9];
+        state.all_discards[0].push(Tile::new(river));
+        state.all_discards[2] = vec![Tile::new(Tile::M7); seen];
+        let ctx = CallContext {
+            state: &state,
+            config,
+        };
+        judge_riichi(&ctx, None)
+    };
+    assert_eq!(judge(&strong, 0, Tile::Z1), RiichiJudgement::Neutral);
+    assert_eq!(judge(&strong, 1, Tile::Z1), RiichiJudgement::Neutral);
+    // Two copies left, or none that we could ron.
+    assert_eq!(judge(&strong, 2, Tile::Z1), RiichiJudgement::Damaten);
+    assert_eq!(judge(&strong, 0, Tile::M7), RiichiJudgement::Damaten);
+
+    let normal = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    let without = strong.without_group(HeuristicGroup::LateCheapRiichi);
+    for config in [normal, without] {
+        assert_eq!(judge(&config, 0, Tile::Z1), RiichiJudgement::Damaten);
+    }
+}
+
+#[test]
 fn test_judge_riichi_declares_early_bad_shape() {
     // #171: an early uncontested bad shape declares. Strong waits for
     // upgrades only with Tegawari, which is off by default (#172, #420).
@@ -3159,8 +3238,10 @@ fn open_tenpai_state(hand: &[u32], drawn: u32) -> CpuGameState {
 
 #[test]
 fn test_judge_push_counts_only_open_waits_with_a_yaku() {
-    // #426: an open hand cannot win on a wait without a yaku.
-    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    // #426: an open hand cannot win on a wait without a yaku. Without
+    // CheapTenpaiPush, which keeps any tenpai that can win.
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .without_group(HeuristicGroup::CheapTenpaiPush);
     let judge = |state: &CpuGameState| {
         judge_push(
             &CallContext {
@@ -3230,7 +3311,9 @@ fn test_judge_push_values_only_live_waits() {
     // Review of #437: with two S4 indicators the S5 wait is worth five
     // han and the S2 wait three. Once the S5 is gone (one in the chi,
     // three in the river), only the cheap bad-shape S2 wait can win.
-    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    // Without CheapTenpaiPush, which keeps any tenpai that can win.
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .without_group(HeuristicGroup::CheapTenpaiPush);
     let hand = [
         Tile::M2,
         Tile::M3,
