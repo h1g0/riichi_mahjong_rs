@@ -109,7 +109,7 @@ pub enum CallStyle {
     Closed,
     /// Pon value honours only.
     ValueHonours,
-    /// Every call that brings the hand closer to tenpai, as Balanced does.
+    /// Every call that brings the hand closer to tenpai, and no other.
     Closer,
     /// Also calls that keep the distance to tenpai but leave more tiles to
     /// draw.
@@ -859,8 +859,8 @@ impl CpuClient {
         }
 
         // Never pon without lowering the shanten (all levels), unless the
-        // wider style takes it for more tiles to draw (#403), or it secures a
-        // value honour that is worth it.
+        // wider style takes it for more tiles to draw (#403), or a CPU without
+        // a set style secures a value honour that is worth it.
         if self.call_reduces_shanten_pon(called_tile)
             || (self.config.call_style == Some(CallStyle::Wider)
                 && heuristics::hand_after_pon(&self.state, called_tile)
@@ -870,6 +870,7 @@ impl CpuClient {
         }
         // The search is costly, so it runs only with the group on.
         yakuhai
+            && self.config.call_style.is_none()
             && self.config.uses(HeuristicGroup::WorthwhilePon)
             && heuristics::is_worthwhile_honour_pon(&ctx, called_tile)
             && self.wants_pon(&ctx, called_tile)

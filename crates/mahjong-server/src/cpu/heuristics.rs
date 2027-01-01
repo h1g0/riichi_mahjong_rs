@@ -2280,8 +2280,8 @@ fn is_distant_call(ctx: &CallContext, yakuhai: bool) -> bool {
 /// sooner, and the draw pays it. Two steps away, that made no difference.
 const TENPAI_CALL_SHARE: f64 = 0.8;
 
-/// Whether a call one or two steps from tenpai leaves clearly fewer points to
-/// expect than passing on it: it speeds the hand up, but gives up the riichi
+/// Whether a call one or two steps from tenpai leaves too few of the points the
+/// hand can expect without it: it speeds the hand up, but gives up the riichi
 /// and often a yaku or the better shape.
 fn is_losing_call(state: &CpuGameState, hand_after: &[Tile], melds_after: &[Meld]) -> bool {
     // Where any win settles the placement, its points do not matter.
@@ -2289,23 +2289,46 @@ fn is_losing_call(state: &CpuGameState, hand_after: &[Tile], melds_after: &[Meld
         return false;
     }
     let steps = steps_before_call(state);
-    let share = match steps {
-        1 => TENPAI_CALL_SHARE,
-        2 => 1.0,
-        _ => return false,
+    if !(1..=2).contains(&steps) {
+        return false;
+    }
+    // A call one step away may also leave the hand where it is, for a yaku or
+    // for more tiles to draw.
+    let share = if leaves_tenpai(hand_after, melds_after) {
+        TENPAI_CALL_SHARE
+    } else {
+        1.0
     };
     expected_points_after_call(state, hand_after, melds_after)
         < share * expected_points(state, steps as usize)
+}
+
+/// Whether the hand after a call is tenpai with one of the discards allowed.
+fn leaves_tenpai(hand_after: &[Tile], melds_after: &[Meld]) -> bool {
+    let forbidden = melds_after
+        .last()
+        .map(Meld::forbidden_swap_tiles)
+        .unwrap_or_default();
+    (0..hand_after.len())
+        .filter(|&i| !forbidden.contains(&hand_after[i].get()))
+        .any(|i| {
+            let mut rest = hand_after.to_vec();
+            rest.remove(i);
+            calc_shanten_number(&Hand::new_with_melds(rest, melds_after.to_vec(), None)).is_ready()
+        })
 }
 
 /// Whether the pon of a value honour is worth it though it brings the hand no
 /// closer to tenpai: with its yaku secured, the hand can call for all the rest.
 /// A hand with three of them has the yaku already.
 ///
-/// One or two steps from tenpai, the points to expect decide. Farther away,
-/// only a CPU that likes to call gives up its closed hand, and not for a pon
-/// that leaves it farther still. Against a riichi there is no time for it, and
-/// a hand that is as close to Thirteen Orphans has better to do.
+/// One or two steps from tenpai, the points to expect decide, even where the
+/// pon leads from one step for Seven Pairs to two. They are not searched
+/// deeper than that, and no other pon that leaves the hand farther gained
+/// anything when played out, so those are refused. Farther away, only a CPU
+/// that likes to call gives up its closed hand. Against a riichi there is no
+/// time for it, and a hand that is as close to Thirteen Orphans has better to
+/// do.
 pub(crate) fn is_worthwhile_honour_pon(ctx: &CallContext, called_tile: Tile) -> bool {
     let state = ctx.state;
     let held = state
@@ -2323,10 +2346,12 @@ pub(crate) fn is_worthwhile_honour_pon(ctx: &CallContext, called_tile: Tile) -> 
     let Some((hand_after, melds_after)) = hand_after_pon(state, called_tile) else {
         return false;
     };
+    let after = Hand::new_with_melds(hand_after.clone(), melds_after.clone(), None);
+    if calc_shanten_number(&after).as_i32() > steps.max(2) {
+        return false;
+    }
     if steps > 2 {
-        let after = Hand::new_with_melds(hand_after, melds_after, None);
-        return ctx.config.params.call_aggressiveness >= 0.5
-            && calc_shanten_number(&after).as_i32() <= steps;
+        return ctx.config.params.call_aggressiveness >= 0.5;
     }
     expected_points_after_call(state, &hand_after, &melds_after)
         >= expected_points(state, steps as usize)

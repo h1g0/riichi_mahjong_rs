@@ -1877,6 +1877,52 @@ fn test_far_from_tenpai_only_a_cpu_that_calls_pons_for_the_yaku_alone() {
     assert!(!offered(strong, &three_pairs, Tile::Z5).should_pon());
 }
 
+/// 11447m 22p 58s and pairs of East and White, one step from Seven Pairs. An
+/// East pon leaves it two steps from the standard form.
+const FIVE_PAIRS_WITH_EAST: [u32; 13] = [
+    Tile::M1,
+    Tile::M1,
+    Tile::M4,
+    Tile::M4,
+    Tile::M7,
+    Tile::P2,
+    Tile::P2,
+    Tile::S5,
+    Tile::S8,
+    Tile::Z1,
+    Tile::Z1,
+    Tile::Z5,
+    Tile::Z5,
+];
+
+#[test]
+fn test_worthwhile_pon_leaves_seven_pairs_two_steps_at_most() {
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let pons = |hand: [u32; 13]| offered(strong.clone(), &hand, Tile::Z1).should_pon();
+    // PR #477 review: 1147m 225p 58s and pairs of East and White, two steps
+    // from Seven Pairs. The pon leaves three, deeper than the points to expect
+    // are searched.
+    let four_pairs = [
+        Tile::M1,
+        Tile::M1,
+        Tile::M4,
+        Tile::M7,
+        Tile::P2,
+        Tile::P2,
+        Tile::P5,
+        Tile::S5,
+        Tile::S8,
+        Tile::Z1,
+        Tile::Z1,
+        Tile::Z5,
+        Tile::Z5,
+    ];
+    assert!(!pons(four_pairs));
+    // One step from Seven Pairs, the pon leaves two. It can expect more points
+    // all the same, and made more when played out.
+    assert!(pons(FIVE_PAIRS_WITH_EAST));
+}
+
 #[test]
 fn test_worthwhile_pon_has_a_say_only_where_the_pon_is_made() {
     let pon = |aim: Option<aim::Aim>| {
@@ -3521,6 +3567,30 @@ fn test_call_style_sets_which_pons_are_made() {
 }
 
 #[test]
+fn test_no_call_style_pons_for_the_yaku_alone() {
+    // PR #477 review: a set style measures the calls it names. One East pon
+    // brings the hand no closer, the other takes it a step farther.
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let pons = |config: &CpuConfig| {
+        [EAST_HEAD_TWO_STEPS, FIVE_PAIRS_WITH_EAST]
+            .map(|hand| offered(config.clone(), &hand, Tile::Z1).should_pon())
+    };
+    assert_eq!(pons(&strong), [true, true]);
+    for style in [
+        CallStyle::Closed,
+        CallStyle::ValueHonours,
+        CallStyle::Closer,
+    ] {
+        let config = strong.clone().with_call_style(style);
+        assert_eq!(pons(&config), [false, false], "{style:?}");
+    }
+    // Two steps away the pon leaves more tiles to draw, which is what the
+    // wider style calls for.
+    let wider = strong.with_call_style(CallStyle::Wider);
+    assert_eq!(pons(&wider), [true, false]);
+}
+
+#[test]
 fn test_call_style_overrides_the_personality() {
     // #403: HighValue never chis; with the closer style it chis 6p onto
     // 4-5p like Balanced. The closed hand can expect more points, so
@@ -3565,6 +3635,14 @@ fn test_wider_call_style_takes_a_pon_for_more_tiles() {
     assert!(!pons(balanced.clone()));
     assert!(!pons(balanced.clone().with_call_style(CallStyle::Closer)));
     assert!(pons(balanced.with_call_style(CallStyle::Wider)));
+
+    // PR #477 review: late in the hand, with the 2s dora, the pon keeps 85% of
+    // the points to expect. Only a call for tenpai may cost some of them.
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let mut late = offered(strong.with_call_style(CallStyle::Wider), &hand, Tile::M8);
+    late.state.remaining_tiles = 16;
+    late.state.dora_indicators = types(&[Tile::S1]);
+    assert!(!late.should_pon());
 }
 
 #[test]
