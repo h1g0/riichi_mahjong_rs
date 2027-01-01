@@ -20,7 +20,9 @@ use mahjong_core::winning_hand::name::Form;
 use super::client::CpuConfig;
 use super::defense::ORPHAN_TYPES;
 use super::evaluator::DiscardCandidate;
-use super::heuristics::{CallContext, DiscardContext, HeuristicGroup, preferred_form};
+use super::heuristics::{
+    CallContext, DiscardContext, HeuristicGroup, preferred_form, too_few_orphans,
+};
 use super::state::CpuGameState;
 
 /// A yaku the CPU can aim for from the start (#401). Suits are 0
@@ -167,7 +169,8 @@ fn locked_form(state: &CpuGameState, config: &CpuConfig) -> Option<Aim> {
     if !config.uses(HeuristicGroup::FormAim) {
         return None;
     }
-    match preferred_form(state, config.uses(HeuristicGroup::Kokushi)) {
+    let orphans = config.uses(HeuristicGroup::Kokushi) && !too_few_orphans(state, config);
+    match preferred_form(state, orphans) {
         Form::SevenPairs => Some(Aim::SevenPairs),
         Form::ThirteenOrphans => Some(Aim::ThirteenOrphans),
         _ => None,

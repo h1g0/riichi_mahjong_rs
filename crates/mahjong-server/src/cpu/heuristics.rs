@@ -228,6 +228,14 @@ heuristic_groups! {
     /// Keep a cheap bad-shape tenpai against a riichi that is the only
     /// threat, which [`Self::PushFold`] folds. Defensive CPUs are exempt.
     CheapTenpaiPush => Advanced,
+    /// Go for Thirteen Orphans from ten kinds only, where
+    /// [`Self::Kokushi`] does from seven or eight. A high-value CPU still
+    /// goes for it from nine.
+    TenOrphanKinds => Advanced,
+    /// On the last discard, keep a tenpai for all that the draw pays it,
+    /// where [`Self::LastDiscard`] breaks it for any dangerous tile.
+    /// Defensive CPUs are exempt.
+    LastTenpai => Advanced,
     // The groups below are off by default; see `OFF_BY_DEFAULT`.
     /// Keep one safe tile until tenpai, for the first discard after a
     /// riichi (#400). Off by default.
@@ -933,6 +941,13 @@ const LAST_DISCARD_SAFETY_WEIGHT: f64 = 1000.0;
 /// genbutsu) still outweighs the exhaustive-draw payment.
 const LAST_DISCARD_TENPAI_WORTH: f64 = 500.0;
 
+/// The same under [`HeuristicGroup::LastTenpai`]. Whoever else is tenpai, a
+/// tenpai ends the draw 2,500 to 3,000 points better than a hand that is
+/// not, and dealing in costs about 9,000, those points included. So tenpai
+/// pays for up to 28% more of a chance to deal in, which is 1.9 in safety
+/// (see [`defense::RISK_PER_RATE`]).
+const LAST_TENPAI_WORTH: f64 = 1900.0;
+
 /// #186, #407: never discard dangerously on the CPU's last discard.
 ///
 /// With no draw of its own left, advancing the hand is worthless: only
@@ -946,10 +961,14 @@ fn last_discard_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 
     }
 
     let shanten = c.shanten.as_i32().max(0);
-    let tenpai = if shanten == 0 {
-        LAST_DISCARD_TENPAI_WORTH
-    } else {
+    let tenpai = if shanten > 0 {
         0.0
+    } else if ctx.config.personality != CpuPersonality::Defensive
+        && ctx.config.applies(HeuristicGroup::LastTenpai)
+    {
+        LAST_TENPAI_WORTH
+    } else {
+        LAST_DISCARD_TENPAI_WORTH
     };
     c.safety * LAST_DISCARD_SAFETY_WEIGHT + tenpai + f64::from(shanten) * 100.0
 }
@@ -1537,15 +1556,15 @@ fn preferred_route(state: &CpuGameState, allow_kokushi: bool) -> (Form, RouteRul
 ///   impossible; from mid-game, two or more missing kinds with at most
 ///   one copy left also abandon the chase. This is our own decision, so
 ///   all visibility including our own hand counts.
+///
+/// [`too_few_orphans`] then drops the route for a strong CPU with fewer
+/// than ten kinds.
 fn kokushi_route_viable(state: &CpuGameState, all_tiles: &[Tile]) -> bool {
     let mut counts = [0u8; 34];
     for t in all_tiles {
         counts[t.get() as usize] += 1;
     }
-    let kinds = ORPHAN_TYPES
-        .iter()
-        .filter(|&&t| counts[t as usize] > 0)
-        .count();
+    let kinds = orphan_kinds(state);
     if kinds < 7 {
         return false;
     }
@@ -1584,6 +1603,31 @@ fn kokushi_route_viable(state: &CpuGameState, all_tiles: &[Tile]) -> bool {
     }
 
     orphans <= best_other && best_other.as_i32() >= 5
+}
+
+/// How many of the 13 terminals and honours the hand holds, the drawn tile
+/// included.
+pub(crate) fn orphan_kinds(state: &CpuGameState) -> usize {
+    ORPHAN_TYPES
+        .iter()
+        .filter(|&&t| {
+            let mut tiles = state.my_hand.iter().chain(&state.my_drawn);
+            tiles.any(|tile| tile.get() == t)
+        })
+        .count()
+}
+
+/// Whether the hand has too few orphan kinds for Thirteen Orphans under
+/// [`HeuristicGroup::TenOrphanKinds`], however close the form is. From
+/// fewer, a strong CPU wins more by building a standard hand, even far
+/// behind.
+pub(crate) fn too_few_orphans(state: &CpuGameState, config: &CpuConfig) -> bool {
+    let needed = if config.personality == CpuPersonality::HighValue {
+        9
+    } else {
+        10
+    };
+    orphan_kinds(state) < needed && config.applies(HeuristicGroup::TenOrphanKinds)
 }
 
 /// Whether we are far behind (#159): last place and 8000+ points off the
@@ -1633,7 +1677,10 @@ fn locked_route(ctx: &DiscardContext) -> Option<(Option<Form>, Option<HeuristicG
         Some(route) => Some((Some(route), None)),
         None => {
             let (route, rule) = match preferred_route(ctx.state, true) {
-                (Form::ThirteenOrphans, _) if !ctx.config.applies(HeuristicGroup::Kokushi) => {
+                (Form::ThirteenOrphans, _)
+                    if !ctx.config.applies(HeuristicGroup::Kokushi)
+                        || too_few_orphans(ctx.state, ctx.config) =>
+                {
                     preferred_route(ctx.state, false)
                 }
                 chosen => chosen,
