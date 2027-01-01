@@ -217,6 +217,10 @@ heuristic_groups! {
     /// two-sided waits are still open, in place of [`Self::ReadingDetail`]'s
     /// rough order, and add up the danger of every threat. Strong only.
     DealInRates => Advanced,
+    /// Pick the riichi discard by the chance of winning on its waits, as
+    /// honours and terminals come out more often than middle tiles, and by
+    /// the points of the hand, in place of [`Self::RiichiTileWaits`]'s count.
+    WaitKinds => Advanced,
     // The groups below are off by default; see `OFF_BY_DEFAULT`.
     /// Keep one safe tile until tenpai, for the first discard after a
     /// riichi (#400). Off by default.
@@ -2741,6 +2745,98 @@ pub enum RiichiJudgement {
     Damaten,
     /// Undecided; the aggressiveness judgement applies
     Neutral,
+}
+
+/// Whether the tenpai on `waits` that discarding `discard` leaves cannot win
+/// by ron, as we have discarded one of them.
+fn is_furiten_after(state: &CpuGameState, waits: &[TileType], discard: Tile) -> bool {
+    waits.iter().any(|&wait| {
+        wait == discard.get() || state.my_discards().iter().any(|tile| tile.get() == wait)
+    })
+}
+
+/// How fast a riichi wins on each unseen copy of a wait, by its kind, in 17,061
+/// riichis of 1,400 East-South self-play games. See [`riichi_worth`].
+fn copy_weight(wait: TileType) -> f64 {
+    if wait >= Tile::Z1 {
+        return 0.298;
+    }
+    match wait % 9 {
+        0 | 8 => 0.246,
+        1 | 7 => 0.164,
+        2 | 6 => 0.130,
+        _ => 0.117,
+    }
+}
+
+/// The part of [`copy_weight`] that is our own draws, the same for every kind:
+/// all that a furiten tenpai has.
+const DRAWN_COPY_WEIGHT: f64 = 0.058;
+
+/// What a win is worth besides its points: it also saves what the hand would
+/// lose otherwise, about as much on average in the games of [`copy_weight`].
+const WIN_BONUS_POINTS: f64 = 3000.0;
+
+/// What a deal-in costs on average in such games.
+const DEAL_IN_POINTS: f64 = 5700.0;
+
+/// What a riichi that discards `discard`, of the given `safety`, and leaves
+/// `remaining` can expect: its chance to win, times the points and
+/// [`WIN_BONUS_POINTS`], less what the discard may deal in.
+///
+/// The chance is `1 - exp(-rate)`, with the rate fitted to the games of
+/// [`copy_weight`]: the weighted copies to the power 0.75, times
+/// `(tiles left / 40)` to the power 0.65, less against another riichi. Each
+/// wait's own draws count for the points of a self-draw, the rest for those of
+/// a ron. A tenpai that can ron never scores below its self-draws alone.
+pub(crate) fn riichi_worth(
+    state: &CpuGameState,
+    remaining: &[Tile],
+    melds: &[Meld],
+    visible: &[u8; 34],
+    discard: Tile,
+    safety: f64,
+) -> f64 {
+    let waits = waiting_tiles(remaining, melds);
+    let chased = if state.opponent_in_riichi() {
+        0.734
+    } else {
+        1.0
+    };
+    let pace = ((state.remaining_tiles as f64 + 1.0) / 40.0).powf(0.652) * chased;
+    // From the weighted copies, and the same times the points of each.
+    let expected = |copies: f64, points: f64| {
+        if copies == 0.0 {
+            return 0.0;
+        }
+        let chance = 1.0 - (-copies.powf(0.75) * pace).exp();
+        chance * (points / copies + WIN_BONUS_POINTS)
+    };
+
+    let (mut drawn, mut drawn_points) = (0.0, 0.0);
+    let (mut called, mut called_points) = (0.0, 0.0);
+    for &wait in &waits {
+        let live = f64::from(4u8.saturating_sub(visible[wait as usize]));
+        let now = RiichiTiming::Now;
+        let tsumo = estimate_tsumo_points(state, remaining, melds, wait, now).unwrap_or(0);
+        let ron = estimate_ron_points(state, remaining, melds, wait, now).unwrap_or(0);
+        let copies = live * DRAWN_COPY_WEIGHT;
+        drawn += copies;
+        drawn_points += copies * f64::from(tsumo);
+        let copies = live * (copy_weight(wait) - DRAWN_COPY_WEIGHT);
+        called += copies;
+        called_points += copies * f64::from(ron);
+    }
+    let by_draw = expected(drawn, drawn_points);
+    let win = if is_furiten_after(state, &waits, discard) {
+        by_draw
+    } else {
+        // Not an estimate but an adjustment, so that furiten is never a bonus:
+        // a cheap ron can come before a self-draw worth several times as much.
+        // This CPU always takes that ron, so the floor can overrate the hand.
+        expected(drawn + called, drawn_points + called_points).max(by_draw)
+    };
+    win - (1.0 - safety) / defense::RISK_PER_RATE * DEAL_IN_POINTS
 }
 
 /// Heuristic verdict on declaring riichi.

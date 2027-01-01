@@ -2116,6 +2116,97 @@ fn test_judge_riichi_declares_with_no_yaku() {
 }
 
 #[test]
+fn test_riichi_worth_weighs_chance_and_points() {
+    let state = riichi_state(&GOOD_SHAPE_TENPAI, Tile::Z3);
+    let with_safety = |state: &CpuGameState, hand: &[u32], safety| {
+        let visible = state.visible_tile_counts();
+        let discard = Tile::new(Tile::Z3);
+        riichi_worth(state, &tiles(hand), &[], &visible, discard, safety)
+    };
+    let worth = |state: &CpuGameState, hand: &[u32]| with_safety(state, hand, 1.0);
+    // A two-sided wait beats a closed one, and dora are worth having.
+    let plain = worth(&state, &GOOD_SHAPE_TENPAI);
+    assert!(plain > worth(&state, &CHEAP_KANCHAN_TENPAI));
+    let mut dora = state.clone();
+    dora.dora_indicators = tiles(&[Tile::S7]);
+    assert!(worth(&dora, &GOOD_SHAPE_TENPAI) > plain);
+
+    // Fewer draws, another riichi and a wait of our own river cost chances.
+    let mut late = state.clone();
+    late.remaining_tiles = 12;
+    let mut chased = state.clone();
+    chased.player_riichi[2] = true;
+    let mut furiten = state.clone();
+    let me = CpuGameState::wind_to_index(state.my_seat_wind);
+    furiten.all_discards[me] = tiles(&[Tile::M6]);
+    for worse in [&late, &chased, &furiten] {
+        assert!(worth(worse, &GOOD_SHAPE_TENPAI) < plain);
+    }
+
+    // A dangerous discard counts, but does not outweigh a far better wait.
+    let dangerous = with_safety(&state, &GOOD_SHAPE_TENPAI, 0.0);
+    assert!(dangerous < plain && dangerous > worth(&state, &CHEAP_KANCHAN_TENPAI));
+}
+
+/// South holds 1114455m222p333s and draws 6m, with 9s in its river and one 5m
+/// in `river`. Discarding 6m waits for 4m and 5m: four concealed triplets by
+/// self-draw, a mangan by ron.
+fn concealed_triplets_state(river: usize, remaining_tiles: usize) -> CpuGameState {
+    let mut state = riichi_state(
+        &[
+            Tile::M1,
+            Tile::M1,
+            Tile::M1,
+            Tile::M4,
+            Tile::M4,
+            Tile::M5,
+            Tile::M5,
+            Tile::P2,
+            Tile::P2,
+            Tile::P2,
+            Tile::S3,
+            Tile::S3,
+            Tile::S3,
+        ],
+        Tile::M6,
+    );
+    state.my_seat_wind = Wind::South;
+    state.remaining_tiles = remaining_tiles;
+    state.all_discards[1] = tiles(&[Tile::S9]);
+    state.all_discards[river].push(Tile::new(Tile::M5));
+    state
+}
+
+#[test]
+fn test_losing_the_ron_never_makes_a_riichi_worth_more() {
+    // PR #474 review: a wait that could ron was priced as if every win were a
+    // ron, so the same wait gained the points of four concealed triplets by
+    // being furiten.
+    let worth = |state: &CpuGameState, discard: u32| {
+        let mut hand = state.my_hand.clone();
+        hand.push(Tile::new(Tile::M6));
+        let position = hand.iter().position(|tile| tile.get() == discard);
+        hand.remove(position.expect("a tile of the hand"));
+        let visible = state.visible_tile_counts();
+        riichi_worth(state, &hand, &[], &visible, Tile::new(discard), 1.0)
+    };
+    for remaining_tiles in 4..=69 {
+        let north = concealed_triplets_state(3, remaining_tiles);
+        let own = concealed_triplets_state(1, remaining_tiles);
+        assert_eq!(north.visible_tile_counts(), own.visible_tile_counts());
+        for discard in [Tile::M5, Tile::M6] {
+            let (ron, furiten) = (worth(&north, discard), worth(&own, discard));
+            assert!(
+                ron >= furiten,
+                "{remaining_tiles} left, {discard}: {ron} with a ron, {furiten} without"
+            );
+        }
+        // The self-draw is worth waiting for either way.
+        assert!(worth(&north, Tile::M6) > worth(&north, Tile::M5));
+    }
+}
+
+#[test]
 fn test_judge_riichi_damaten_with_mangan() {
     // #170: damaten mangan on every wait (tanyao+pinfu+3 dora): damaten.
     let mut state = riichi_state(&GOOD_SHAPE_TENPAI, Tile::Z3);
