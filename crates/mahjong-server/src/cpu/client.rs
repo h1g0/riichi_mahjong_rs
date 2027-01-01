@@ -603,8 +603,9 @@ impl CpuClient {
     ///
     /// A North is almost always extracted: each is a guaranteed han plus a
     /// replacement draw. Exception: a hand chasing Thirteen Orphans (best
-    /// form and within 3 shanten) keeps its Norths. Under riichi only a
-    /// drawn North may be extracted.
+    /// form, within 3 shanten, and with enough kinds under
+    /// [`HeuristicGroup::TenOrphanKinds`]) keeps its Norths. Under riichi
+    /// only a drawn North may be extracted.
     fn consider_pei(&self) -> Option<ClientAction> {
         if !(self.state.three_player && self.state.nuki_dora) {
             return None;
@@ -634,7 +635,10 @@ impl CpuClient {
             let hand = Hand::new_with_melds(self.state.my_hand.clone(), melds, self.state.my_drawn);
             let overall = calc_shanten_number(&hand);
             let kokushi = calc_shanten_number_by_form(&hand, Form::ThirteenOrphans);
-            if kokushi <= overall && kokushi.as_i32() <= 3 {
+            if kokushi <= overall
+                && kokushi.as_i32() <= 3
+                && !heuristics::too_few_orphans(&self.state, &self.config)
+            {
                 return None;
             }
         }
@@ -797,27 +801,17 @@ impl CpuClient {
     ///
     /// With heuristics, judged by Thirteen Orphans potential
     /// (#158/#159/#160): 10+ orphan kinds always continue; 9 kinds
-    /// continue for the HighValue personality or when far behind;
-    /// otherwise declare the draw. Without heuristics only HighValue
-    /// continues.
+    /// continue for the HighValue personality or, without
+    /// [`HeuristicGroup::TenOrphanKinds`], when far behind; otherwise
+    /// declare the draw. Without heuristics only HighValue continues.
     fn decide_nine_terminals(&self) -> ClientAction {
         if self.config.applies(HeuristicGroup::Kokushi) {
-            let mut counts = [0u8; 34];
-            for t in &self.state.my_hand {
-                counts[t.get() as usize] += 1;
-            }
-            if let Some(drawn) = self.state.my_drawn {
-                counts[drawn.get() as usize] += 1;
-            }
-            let kinds = super::defense::ORPHAN_TYPES
-                .iter()
-                .filter(|&&t| counts[t as usize] > 0)
-                .count();
-
+            let kinds = heuristics::orphan_kinds(&self.state);
             let continue_kokushi = kinds >= 10
                 || (kinds >= 9
                     && (self.config.personality == CpuPersonality::HighValue
-                        || heuristics::is_far_behind(&self.state)));
+                        || (heuristics::is_far_behind(&self.state)
+                            && !heuristics::too_few_orphans(&self.state, &self.config))));
             return ClientAction::NineTerminals {
                 declare: !continue_kokushi,
             };

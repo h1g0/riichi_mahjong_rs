@@ -147,6 +147,37 @@ fn test_consider_pei_keeps_north_for_kokushi() {
 }
 
 #[test]
+fn test_strong_does_not_keep_a_north_for_nine_orphan_kinds() {
+    // TenOrphanKinds: a strong CPU does not chase with nine kinds, so its
+    // North is worth more as a dora.
+    let pei = |level| {
+        let mut client = CpuClient::new(CpuConfig::new(level, CpuPersonality::Balanced));
+        client.state.three_player = true;
+        client.state.nuki_dora = true;
+        client.state.remaining_tiles = 30;
+        client.state.my_hand = types(&[
+            Tile::M1,
+            Tile::M1,
+            Tile::M9,
+            Tile::P1,
+            Tile::P4,
+            Tile::P7,
+            Tile::P9,
+            Tile::S1,
+            Tile::S5,
+            Tile::S9,
+            Tile::Z1,
+            Tile::Z2,
+            Tile::Z4,
+        ]);
+        client.state.my_drawn = Some(Tile::new(Tile::S3));
+        client.consider_pei()
+    };
+    assert_eq!(pei(CpuLevel::Normal), None);
+    assert_eq!(pei(CpuLevel::Strong), Some(ClientAction::Pei));
+}
+
+#[test]
 fn test_consider_pei_riichi_only_drawn_north() {
     let config = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
     let mut client = CpuClient::new(config);
@@ -1409,6 +1440,48 @@ fn test_nine_terminals_nine_kinds_depends_on_situation() {
 }
 
 #[test]
+fn test_strong_takes_the_nine_terminals_draw_with_nine_kinds() {
+    // TenOrphanKinds: nine kinds are too few to play on, however far behind,
+    // but for a high-value CPU.
+    let declares = |personality, kinds| {
+        let config = CpuConfig::new(CpuLevel::Strong, personality);
+        let scores = [8000, 42000, 25000, 25000];
+        let action = nine_terminals_action(config, orphan_rich_hand(kinds), scores);
+        matches!(action, Some(ClientAction::NineTerminals { declare: true }))
+    };
+    assert!(declares(CpuPersonality::Balanced, 9));
+    assert!(!declares(CpuPersonality::Balanced, 10));
+    assert!(!declares(CpuPersonality::HighValue, 9));
+}
+
+#[test]
+fn test_strong_builds_a_standard_hand_with_eight_orphan_kinds() {
+    let hand = types(&[
+        Tile::M1,
+        Tile::M4,
+        Tile::M5,
+        Tile::M9,
+        Tile::P1,
+        Tile::P5,
+        Tile::P6,
+        Tile::P9,
+        Tile::S1,
+        Tile::S5,
+        Tile::S9,
+        Tile::Z1,
+        Tile::Z2,
+    ]);
+    let keeps_orphans = |level| {
+        let mut client = CpuClient::new(CpuConfig::new(level, CpuPersonality::Balanced));
+        client.handle_event(&game_started_event(Wind::West, hand.clone()));
+        let action = client.handle_event(&draw_event(Tile::S6));
+        thrown_tile(&action, Tile::S6).is_some_and(|t| !Tile::new(t).is_1_9_honour())
+    };
+    assert!(keeps_orphans(CpuLevel::Normal));
+    assert!(!keeps_orphans(CpuLevel::Strong));
+}
+
+#[test]
 fn test_nine_terminals_without_heuristics_uses_personality() {
     // Heuristics off: legacy, only HighValue continues.
     let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::HighValue).without_heuristics();
@@ -2233,6 +2306,80 @@ fn test_last_discard_plays_genbutsu_without_a_draw_left() {
             Some(Tile::M9),
             "{remaining_tiles} left: {action:?}"
         );
+    }
+}
+
+/// 234m 678m 88p 234s 67s, waiting for 5s and 8s.
+const LAST_TENPAI: [u32; 13] = [
+    Tile::M2,
+    Tile::M3,
+    Tile::M4,
+    Tile::M6,
+    Tile::M7,
+    Tile::M8,
+    Tile::P8,
+    Tile::P8,
+    Tile::S2,
+    Tile::S3,
+    Tile::S4,
+    Tile::S6,
+    Tile::S7,
+];
+
+/// Whether `config` keeps [`LAST_TENPAI`] by throwing `drawn` as its last
+/// discard, rather than break it with the genbutsu 4s or 8p. `threaten` makes
+/// the opponent in seat 2 dangerous.
+fn keeps_last_tenpai(config: CpuConfig, drawn: u32, threaten: fn(&mut CpuGameState)) -> bool {
+    let mut client = CpuClient::new(config);
+    client.handle_event(&game_started_event(Wind::South, types(&LAST_TENPAI)));
+    client.state.all_discards[2] = types(&[Tile::Z2, Tile::S4, Tile::P8, Tile::Z1]);
+    threaten(&mut client.state);
+    let action = client.handle_event(&late_draw_event(drawn, 2, false));
+    matches!(action, Some(ClientAction::Discard { tile: None }))
+}
+
+#[test]
+fn test_strong_keeps_tenpai_with_a_dangerous_last_discard() {
+    let keeps = |level| {
+        let config = CpuConfig::new(level, CpuPersonality::Balanced);
+        keeps_last_tenpai(config, Tile::P5, |state| state.player_riichi[2] = true)
+    };
+    assert!(keeps(CpuLevel::Strong));
+    assert!(!keeps(CpuLevel::Normal));
+}
+
+#[test]
+fn test_last_tenpai_is_not_worth_feeding_a_yakuman() {
+    // PR #476 review: a live Red after White and Green pons, or against a
+    // closed hand that throws no orphan. Its safety says little of what the
+    // yakuman costs, so the worth of the tenpai outweighed it.
+    fn big_three_dragons(state: &mut CpuGameState) {
+        state.player_melds[2] = vec![
+            open_meld(MeldType::Pon, [Tile::Z5, Tile::Z5, Tile::Z5]),
+            open_meld(MeldType::Pon, [Tile::Z6, Tile::Z6, Tile::Z6]),
+        ];
+    }
+    fn thirteen_orphans(state: &mut CpuGameState) {
+        state.all_discards[2] = types(&[
+            Tile::S4,
+            Tile::P8,
+            Tile::M3,
+            Tile::M7,
+            Tile::P4,
+            Tile::P6,
+            Tile::S2,
+            Tile::M8,
+            Tile::P3,
+            Tile::S7,
+        ]);
+    }
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let signs: [fn(&mut CpuGameState); 2] = [big_three_dragons, thirteen_orphans];
+    for (i, sign) in signs.into_iter().enumerate() {
+        let keeps = |drawn| keeps_last_tenpai(strong.clone(), drawn, sign);
+        assert!(!keeps(Tile::Z7), "{i}");
+        // A tile that completes no yakuman costs no more than usual.
+        assert!(keeps(Tile::P5), "{i}");
     }
 }
 

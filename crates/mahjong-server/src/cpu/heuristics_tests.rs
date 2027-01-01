@@ -1296,6 +1296,36 @@ fn test_cheap_distant_call_requires_two_shanten() {
 
 // --- Thirteen Orphans route (#158 #159 #160 #161) ---
 
+#[test]
+fn test_ten_orphan_kinds_gives_up_on_fewer() {
+    // Whether `config` is on the Thirteen Orphans route with `kinds` of them
+    // and `behind` points less than the leader.
+    let chases = |config: &CpuConfig, kinds: usize, behind: i32| {
+        let mut state = CpuGameState::new();
+        state.my_hand = orphan_hand(kinds);
+        state.my_drawn = Some(Tile::new(Tile::M4));
+        state.scores = [25000 - behind, 25000, 25000, 25000];
+        let route = locked_route(&attack_ctx(&state, config));
+        route.and_then(|(route, _)| route) == Some(Form::ThirteenOrphans)
+    };
+    let config = |level, personality| CpuConfig::new(level, personality);
+    let strong = config(CpuLevel::Strong, CpuPersonality::Balanced);
+    let without = strong.clone().without_group(HeuristicGroup::TenOrphanKinds);
+    let normal = config(CpuLevel::Normal, CpuPersonality::Balanced);
+    let high_value = config(CpuLevel::Strong, CpuPersonality::HighValue);
+    for behind in [0, 20000] {
+        assert!(!chases(&strong, 8, behind));
+        assert!(!chases(&strong, 9, behind));
+        assert!(chases(&strong, 10, behind));
+        // The looser rule of the other levels goes for it from eight.
+        assert!(chases(&without, 8, behind));
+        assert!(chases(&normal, 8, behind));
+        // A high-value CPU takes the chance from nine.
+        assert!(!chases(&high_value, 8, behind));
+        assert!(chases(&high_value, 9, behind));
+    }
+}
+
 /// Builds a 13-tile hand with n orphan kinds padded with inside tiles.
 fn orphan_hand(kinds: usize) -> Vec<Tile> {
     let fillers = [Tile::M4, Tile::M5, Tile::P5, Tile::S5, Tile::S6, Tile::P3];
@@ -1841,6 +1871,30 @@ fn test_last_discard_weighs_tenpai_against_safety() {
     assert!(score(&TENPAI_AFTER, 0.75) > score(&ONE_SHANTEN_AFTER, 1.0));
     // ...but not tenpai with an off-suji inside tile.
     assert!(score(&TENPAI_AFTER, 0.15) < score(&ONE_SHANTEN_AFTER, 1.0));
+}
+
+#[test]
+fn test_last_tenpai_is_worth_a_dangerous_discard() {
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let without = strong.clone().without_group(HeuristicGroup::LastTenpai);
+    let mut state = CpuGameState::new();
+    state.remaining_tiles = 2;
+    // Whether the CPU keeps tenpai with a tile of that safety rather than
+    // break it with a genbutsu.
+    let keeps = |config: &CpuConfig, safety: f64| {
+        let ctx = attack_ctx(&state, config);
+        last_discard_score(&ctx, &candidate_from(&TENPAI_AFTER, Tile::M9, safety))
+            > last_discard_score(&ctx, &candidate_from(&ONE_SHANTEN_AFTER, Tile::M9, 1.0))
+    };
+    assert!(keeps(&strong, 0.15));
+    assert!(!keeps(&without, 0.15));
+    // A defensive CPU breaks it all the same.
+    let defensive = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Defensive);
+    assert!(!keeps(&defensive, 0.15));
+    // A chance to deal in of a quarter is still worth it, of 30% is not.
+    let safety = |rate: f64| 1.0 - rate * defense::RISK_PER_RATE;
+    assert!(keeps(&strong, safety(0.25)));
+    assert!(!keeps(&strong, safety(0.30)));
 }
 
 #[test]

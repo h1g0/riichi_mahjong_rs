@@ -3,7 +3,7 @@ use mahjong_core::hand::Hand;
 use mahjong_core::hand_info::hand_analyzer::{calc_shanten_number, calc_shanten_number_by_form};
 use mahjong_core::tile::{TileType, Wind};
 
-use crate::cpu::client::{CpuLevel, CpuPersonality};
+use crate::cpu::client::{CpuLevel, CpuPersonality, group_bit, take_applied_groups};
 use crate::cpu::heuristics::{CallJudgement, judge_chi, judge_pon};
 
 fn tiles(types: &[TileType]) -> Vec<Tile> {
@@ -666,6 +666,54 @@ fn test_seven_pairs_locked_once_chosen() {
     ]);
     // Five pairs, the East single only: six.
     assert_eq!(next_aim(&dead, &keeping_forms()), Aim::Free);
+}
+
+#[test]
+fn test_ten_orphan_kinds_has_a_say_only_against_thirteen_orphans() {
+    // PR #476 review: the rule was recorded for every hand short of orphans,
+    // whether or not the route choice picked Thirteen Orphans.
+    let chosen = |hand: &[TileType; 13], drawn: TileType| {
+        let state = aim_state(hand, drawn);
+        take_applied_groups();
+        let aim = next_aim(&state, &keeping_forms());
+        let applied = take_applied_groups() & group_bit(HeuristicGroup::TenOrphanKinds) != 0;
+        (aim, applied)
+    };
+    // 234678m 88p 23467s, no orphan at all.
+    let no_orphans = [
+        Tile::M2,
+        Tile::M3,
+        Tile::M4,
+        Tile::M6,
+        Tile::M7,
+        Tile::M8,
+        Tile::P8,
+        Tile::P8,
+        Tile::S2,
+        Tile::S3,
+        Tile::S4,
+        Tile::S6,
+        Tile::S7,
+    ];
+    assert_eq!(chosen(&no_orphans, Tile::P5), (Aim::Free, false));
+    // Nine kinds, with the tenth drawn or not.
+    let nine_kinds = [
+        Tile::M1,
+        Tile::M9,
+        Tile::P1,
+        Tile::P9,
+        Tile::S1,
+        Tile::S9,
+        Tile::Z1,
+        Tile::Z2,
+        Tile::Z3,
+        Tile::M4,
+        Tile::P5,
+        Tile::P6,
+        Tile::S5,
+    ];
+    assert_eq!(chosen(&nine_kinds, Tile::S7), (Aim::Free, true));
+    assert_eq!(chosen(&nine_kinds, Tile::Z4), (Aim::ThirteenOrphans, false));
 }
 
 #[test]
