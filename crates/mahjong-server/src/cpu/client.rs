@@ -822,7 +822,6 @@ impl CpuClient {
     }
 
     fn should_pon(&self) -> bool {
-        let params = &self.config.params;
         let called_tile = match self.state.pending_call_tile {
             Some(t) => t,
             None => return false,
@@ -860,18 +859,29 @@ impl CpuClient {
         }
 
         // Never pon without lowering the shanten (all levels), unless the
-        // wider style takes it for more tiles to draw (#403).
-        if !self.call_reduces_shanten_pon(called_tile)
-            && !(self.config.call_style == Some(CallStyle::Wider)
+        // wider style takes it for more tiles to draw (#403), or it secures a
+        // value honour that is worth it.
+        if self.call_reduces_shanten_pon(called_tile)
+            || (self.config.call_style == Some(CallStyle::Wider)
                 && heuristics::hand_after_pon(&self.state, called_tile)
                     .is_some_and(|(hand, melds)| self.call_widens(&hand, &melds)))
         {
-            return false;
+            return self.wants_pon(&ctx, called_tile);
         }
+        // The search is costly, so it runs only with the group on.
+        yakuhai
+            && self.config.uses(HeuristicGroup::WorthwhilePon)
+            && heuristics::is_worthwhile_honour_pon(&ctx, called_tile)
+            && self.wants_pon(&ctx, called_tile)
+            && self.config.applies(HeuristicGroup::WorthwhilePon)
+    }
 
+    /// Whether a pon worth considering is allowed and suits the CPU.
+    fn wants_pon(&self, ctx: &heuristics::CallContext, called_tile: Tile) -> bool {
+        let params = &self.config.params;
         // Heuristics: no yakuless calls, avoid going down to a bare pair,
         // pon value honours early. (Neutral with heuristics off.)
-        match heuristics::judge_pon(&ctx, called_tile) {
+        match heuristics::judge_pon(ctx, called_tile) {
             heuristics::CallJudgement::Forbid => return false,
             heuristics::CallJudgement::Encourage => return true,
             heuristics::CallJudgement::Neutral => {}

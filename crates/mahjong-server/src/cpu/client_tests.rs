@@ -1747,6 +1747,175 @@ fn test_high_value_pons_yakuhai() {
     assert!(matches!(action, Some(ClientAction::Pass)));
 }
 
+/// 689m 124p 12368s and an East pair: the pair is the head, so an East pon
+/// keeps the hand two steps from tenpai, but secures its yaku.
+const EAST_HEAD_TWO_STEPS: [u32; 13] = [
+    Tile::M6,
+    Tile::M8,
+    Tile::M9,
+    Tile::P1,
+    Tile::P2,
+    Tile::P4,
+    Tile::S1,
+    Tile::S2,
+    Tile::S3,
+    Tile::S6,
+    Tile::S8,
+    Tile::Z1,
+    Tile::Z1,
+];
+
+#[test]
+fn test_strong_pons_a_value_honour_that_keeps_the_distance() {
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let pons = |config: &CpuConfig, hand: &[u32], tile: u32| {
+        offered(config.clone(), hand, tile).should_pon()
+    };
+    assert!(pons(&strong, &EAST_HEAD_TWO_STEPS, Tile::Z1));
+    let without = strong.clone().without_group(HeuristicGroup::WorthwhilePon);
+    assert!(!pons(&without, &EAST_HEAD_TWO_STEPS, Tile::Z1));
+    for level in [CpuLevel::Weak, CpuLevel::Normal] {
+        let config = CpuConfig::new(level, CpuPersonality::Balanced);
+        assert!(!pons(&config, &EAST_HEAD_TWO_STEPS, Tile::Z1), "{level:?}");
+    }
+
+    // Not against a riichi.
+    let mut threatened = offered(strong.clone(), &EAST_HEAD_TWO_STEPS, Tile::Z1);
+    threatened.state.player_riichi[2] = true;
+    assert!(!threatened.should_pon());
+
+    // Nor for fewer points: 5789m 45789p 78s and a White pair, where the pon
+    // gives up the riichi for a cheap hand.
+    let riichi_hand = [
+        Tile::M5,
+        Tile::M7,
+        Tile::M8,
+        Tile::M9,
+        Tile::P4,
+        Tile::P5,
+        Tile::P7,
+        Tile::P8,
+        Tile::P9,
+        Tile::S7,
+        Tile::S8,
+        Tile::Z5,
+        Tile::Z5,
+    ];
+    assert!(!pons(&strong, &riichi_hand, Tile::Z5));
+    // Nor for a pair of a wind that is no value honour.
+    let mut norths = EAST_HEAD_TWO_STEPS;
+    norths[11..].fill(Tile::Z4);
+    assert!(!pons(&strong, &norths, Tile::Z4));
+}
+
+#[test]
+fn test_far_from_tenpai_only_a_cpu_that_calls_pons_for_the_yaku_alone() {
+    // 36m 227p 13445s, an East pair and a Red: three steps from tenpai with an
+    // East pon or without.
+    let far = [
+        Tile::M3,
+        Tile::M6,
+        Tile::P2,
+        Tile::P2,
+        Tile::P7,
+        Tile::S1,
+        Tile::S3,
+        Tile::S4,
+        Tile::S4,
+        Tile::S5,
+        Tile::Z1,
+        Tile::Z1,
+        Tile::Z7,
+    ];
+    for (personality, expected) in [
+        (CpuPersonality::Balanced, true),
+        (CpuPersonality::Speedy, true),
+        (CpuPersonality::HighValue, false),
+        (CpuPersonality::Defensive, false),
+    ] {
+        let config = CpuConfig::new(CpuLevel::Strong, personality);
+        let pons = offered(config, &far, Tile::Z1).should_pon();
+        assert_eq!(pons, expected, "{personality:?}");
+    }
+
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    // Not with three Whites, which secure the yaku already: 22m 8m 3479p 37s
+    // East, three steps with the fourth or without.
+    let three_whites = [
+        Tile::M2,
+        Tile::M2,
+        Tile::M8,
+        Tile::P3,
+        Tile::P4,
+        Tile::P7,
+        Tile::P9,
+        Tile::S3,
+        Tile::S7,
+        Tile::Z1,
+        Tile::Z5,
+        Tile::Z5,
+        Tile::Z5,
+    ];
+    assert!(!offered(strong.clone(), &three_whites, Tile::Z5).should_pon());
+    // Nor farther away: 233m 59p 69s, South, North and pairs of East and White
+    // are three steps from Seven Pairs, four with the pon.
+    let three_pairs = [
+        Tile::M2,
+        Tile::M3,
+        Tile::M3,
+        Tile::P5,
+        Tile::P9,
+        Tile::S6,
+        Tile::S9,
+        Tile::Z1,
+        Tile::Z1,
+        Tile::Z2,
+        Tile::Z4,
+        Tile::Z5,
+        Tile::Z5,
+    ];
+    assert!(!offered(strong, &three_pairs, Tile::Z5).should_pon());
+}
+
+#[test]
+fn test_worthwhile_pon_has_a_say_only_where_the_pon_is_made() {
+    let pon = |aim: Option<aim::Aim>| {
+        let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+            .with_group(HeuristicGroup::FormAim);
+        let mut client = offered(config, &EAST_HEAD_TWO_STEPS, Tile::Z1);
+        client.state.aim = aim;
+        take_applied_groups();
+        let pons = client.should_pon();
+        let worth = group_bit(HeuristicGroup::WorthwhilePon);
+        (pons, take_applied_groups() & worth != 0)
+    };
+    assert_eq!(pon(None), (true, true));
+    // The points speak for it all the same, but it would end the aim.
+    assert_eq!(pon(Some(aim::Aim::SevenPairs)), (false, false));
+}
+
+#[test]
+fn test_no_pon_that_ends_thirteen_orphans() {
+    // Nine orphan kinds with a White pair, three steps from Thirteen Orphans.
+    let orphans = [
+        Tile::M1,
+        Tile::M9,
+        Tile::P1,
+        Tile::P9,
+        Tile::S1,
+        Tile::S9,
+        Tile::Z1,
+        Tile::Z2,
+        Tile::Z5,
+        Tile::Z5,
+        Tile::M5,
+        Tile::S5,
+        Tile::P5,
+    ];
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    assert!(!offered(strong, &orphans, Tile::Z5).should_pon());
+}
+
 fn chi_call_event(tile_type: u32, hand_tiles: [u32; 2]) -> ServerEvent {
     ServerEvent::CallAvailable {
         tile: Tile::new(tile_type),

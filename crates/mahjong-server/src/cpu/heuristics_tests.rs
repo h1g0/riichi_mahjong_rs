@@ -133,6 +133,7 @@ fn test_looking_ahead_and_deal_in_rates_are_for_strong_only() {
         HeuristicGroup::SecondAcceptance,
         HeuristicGroup::PointsAhead,
         HeuristicGroup::WorthwhileCall,
+        HeuristicGroup::WorthwhilePon,
         HeuristicGroup::RiskyPush,
         HeuristicGroup::DealInRates,
     ] {
@@ -5917,6 +5918,63 @@ fn test_no_call_that_lowers_the_points_to_expect() {
         let config = CpuConfig::new(level, CpuPersonality::Balanced);
         assert_eq!(losing_chi(&state, &config), CallJudgement::Neutral);
     }
+}
+
+#[test]
+fn test_a_small_loss_of_points_is_worth_a_tenpai_only() {
+    // Both hands hold three Reds, and the pon costs each about a seventh of
+    // the points to expect.
+    let judge = |hand: [TileType; 13], called: TileType, steps: usize| {
+        let mut state = losing_chi_state();
+        state.my_hand = tiles(&hand);
+        state.dora_indicators = tiles(&[Tile::P5]);
+        assert_eq!(steps_before_call(&state), steps as i32);
+        let called = Tile::new(called);
+        let (after, melds) = hand_after_pon(&state, called).expect("a pair to call with");
+        let share =
+            expected_points_after_call(&state, &after, &melds) / expected_points(&state, steps);
+        assert!((0.85..0.9).contains(&share), "{share}");
+        let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+        let ctx = CallContext {
+            state: &state,
+            config: &config,
+        };
+        judge_pon(&ctx, called)
+    };
+    // 45567m 99p 113s: the 9p pon makes it tenpai.
+    let one_step = [
+        Tile::M4,
+        Tile::M5,
+        Tile::M5,
+        Tile::M6,
+        Tile::M7,
+        Tile::P9,
+        Tile::P9,
+        Tile::S1,
+        Tile::S1,
+        Tile::S3,
+        Tile::Z7,
+        Tile::Z7,
+        Tile::Z7,
+    ];
+    assert_eq!(judge(one_step, Tile::P9, 1), CallJudgement::Neutral);
+    // 567m 2889p 44s South: the 4s pon leaves it one step away.
+    let two_steps = [
+        Tile::M5,
+        Tile::M6,
+        Tile::M7,
+        Tile::P2,
+        Tile::P8,
+        Tile::P8,
+        Tile::P9,
+        Tile::S4,
+        Tile::S4,
+        Tile::Z2,
+        Tile::Z7,
+        Tile::Z7,
+        Tile::Z7,
+    ];
+    assert_eq!(judge(two_steps, Tile::S4, 2), CallJudgement::Forbid);
 }
 
 #[test]
