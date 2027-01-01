@@ -225,8 +225,8 @@ heuristic_groups! {
     /// in place of [`Self::CheapBadShapeRiichi`]'s damaten, unless the wait
     /// is furiten or hardly any winning tile is left.
     LateCheapRiichi => Advanced,
-    /// Keep a cheap bad-shape tenpai against a single threat, which
-    /// [`Self::PushFold`] folds. Defensive CPUs are exempt.
+    /// Keep a cheap bad-shape tenpai against a riichi that is the only
+    /// threat, which [`Self::PushFold`] folds. Defensive CPUs are exempt.
     CheapTenpaiPush => Advanced,
     // The groups below are off by default; see `OFF_BY_DEFAULT`.
     /// Keep one safe tile until tenpai, for the first discard after a
@@ -2627,7 +2627,8 @@ fn widest_winning_wait(state: &CpuGameState, all_tiles: &[Tile], melds: &[Meld])
 ///   threat; fold a bad-shape cheap hand (tenpai used to push
 ///   unconditionally). The dealer defers to the legacy judgement against
 ///   a single threat because continuation has value (#190); big table
-///   stakes raise the value of a cheap tenpai (#191, strong).
+///   stakes raise the value of a cheap tenpai (#191, strong), as two
+///   riichis always do; strong also keeps one against a single riichi.
 /// - A leader in the second half folds everything but a mangan-class
 ///   good-shape tenpai (#188).
 /// - 1-shanten: fold unless the hand is valuable, or the dealer's wide
@@ -2700,10 +2701,11 @@ pub fn judge_push(ctx: &CallContext, threat_count: usize) -> PushJudgement {
             {
                 return PushJudgement::Neutral;
             }
-            // Against one threat, a tenpai that can still win is worth more
-            // than the danger of keeping it. Folding it all the same is a
-            // defensive CPU's style.
+            // Against one riichi and no other threat, a tenpai that can still
+            // win is worth more than the danger of keeping it. Folding it all
+            // the same is a defensive CPU's style.
             if threat_count == 1
+                && ctx.state.opponent_in_riichi()
                 && best_waits > 0
                 && ctx.config.personality != CpuPersonality::Defensive
                 && ctx.config.applies(HeuristicGroup::CheapTenpaiPush)

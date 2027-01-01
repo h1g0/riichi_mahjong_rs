@@ -1454,10 +1454,12 @@ fn test_judge_push_folds_cheap_bad_shape_tenpai() {
 }
 
 #[test]
-fn test_cheap_tenpai_push_keeps_the_hand_against_one_threat() {
+fn test_cheap_tenpai_push_keeps_the_hand_against_one_riichi() {
     let mut state = riichi_state(&CHEAP_KANCHAN_TENPAI, Tile::Z4);
     state.my_seat_wind = Wind::South; // avoid the dealer exemption
     state.player_riichi[2] = true;
+    state.riichi_sticks = 1;
+    // One riichi, with an opponent with three melds as the second threat.
     let judge = |config: &CpuConfig, threats: usize| {
         let ctx = CallContext {
             state: &state,
@@ -1481,13 +1483,24 @@ fn test_cheap_tenpai_push_keeps_the_hand_against_one_threat() {
     assert_eq!(judge(&defensive, 1), PushJudgement::Fold);
 
     // Nothing is left to keep once every 7m is gone.
-    state.all_discards[3] = vec![Tile::new(Tile::M7); 4];
     let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
-    let ctx = CallContext {
-        state: &state,
-        config: &strong,
+    let folds = |state: &CpuGameState| {
+        let ctx = CallContext {
+            state,
+            config: &strong,
+        };
+        judge_push(&ctx, 1) == PushJudgement::Fold
     };
-    assert_eq!(judge_push(&ctx, 1), PushJudgement::Fold);
+    let mut dead = state.clone();
+    dead.all_discards[3] = vec![Tile::new(Tile::M7); 4];
+    assert!(folds(&dead));
+
+    // Review of #475: without a riichi, the threat is an opponent's melds.
+    let mut melded = state.clone();
+    melded.player_riichi[2] = false;
+    melded.riichi_sticks = 0;
+    assert!(folds(&melded));
+    assert!(!folds(&state));
 }
 
 #[test]
