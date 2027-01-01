@@ -2350,19 +2350,37 @@ fn test_strong_keeps_tenpai_with_a_dangerous_last_discard() {
 
 #[test]
 fn test_last_tenpai_is_not_worth_feeding_a_yakuman() {
-    // PR #476 review: West has called White and Green, and Red is live. Its
-    // safety says little of what Big Three Dragons costs, so the worth of the
-    // tenpai outweighed it.
-    fn two_dragons(state: &mut CpuGameState) {
+    // PR #476 review: a live Red after White and Green pons, or against a
+    // closed hand that throws no orphan. Its safety says little of what the
+    // yakuman costs, so the worth of the tenpai outweighed it.
+    fn big_three_dragons(state: &mut CpuGameState) {
         state.player_melds[2] = vec![
             open_meld(MeldType::Pon, [Tile::Z5, Tile::Z5, Tile::Z5]),
             open_meld(MeldType::Pon, [Tile::Z6, Tile::Z6, Tile::Z6]),
         ];
     }
+    fn thirteen_orphans(state: &mut CpuGameState) {
+        state.all_discards[2] = types(&[
+            Tile::S4,
+            Tile::P8,
+            Tile::M3,
+            Tile::M7,
+            Tile::P4,
+            Tile::P6,
+            Tile::S2,
+            Tile::M8,
+            Tile::P3,
+            Tile::S7,
+        ]);
+    }
     let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
-    assert!(!keeps_last_tenpai(strong.clone(), Tile::Z7, two_dragons));
-    // Any other tile costs no more than usual.
-    assert!(keeps_last_tenpai(strong, Tile::P5, two_dragons));
+    let signs: [fn(&mut CpuGameState); 2] = [big_three_dragons, thirteen_orphans];
+    for (i, sign) in signs.into_iter().enumerate() {
+        let keeps = |drawn| keeps_last_tenpai(strong.clone(), drawn, sign);
+        assert!(!keeps(Tile::Z7), "{i}");
+        // A tile that completes no yakuman costs no more than usual.
+        assert!(keeps(Tile::P5), "{i}");
+    }
 }
 
 #[test]

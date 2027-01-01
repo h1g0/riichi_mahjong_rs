@@ -322,6 +322,22 @@ pub(crate) fn feeds_yakuman(tile: Tile, state: &CpuGameState, config: &CpuConfig
         })
 }
 
+/// Whether the tile may complete a yakuman for an opponent showing signs of
+/// one: what [`feeds_yakuman`] says, and under Thirteen Orphans signs any
+/// orphan they have not discarded.
+pub(crate) fn risks_yakuman(tile: Tile, state: &CpuGameState, config: &CpuConfig) -> bool {
+    if feeds_yakuman(tile, state, config) {
+        return true;
+    }
+    let my_idx = CpuGameState::wind_to_index(state.my_seat_wind);
+    tile.is_1_9_honour()
+        && (0..state.player_count())
+            .filter(|&i| i != my_idx)
+            .filter(|&i| !state.all_discards[i].iter().any(|d| d.get() == tile.get()))
+            .filter_map(|i| assess_threat(state, i, config))
+            .any(|threat| threat.kokushi_alert)
+}
+
 /// Counts publicly visible copies, excluding our own hand and drawn tile.
 ///
 /// Used to detect live tiles (ones opponents have seen nothing of).

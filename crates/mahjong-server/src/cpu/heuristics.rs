@@ -945,8 +945,9 @@ const LAST_DISCARD_TENPAI_WORTH: f64 = 500.0;
 /// tenpai ends the draw 2,500 to 3,000 points better than a hand that is
 /// not, and dealing in costs about 9,000, those points included. So tenpai
 /// pays for up to 28% more of a chance to deal in, which is 1.9 in safety
-/// (see [`defense::RISK_PER_RATE`]). It does not pay for a tile that may feed
-/// a yakuman, which costs several times as much.
+/// (see [`defense::RISK_PER_RATE`]). It does not pay for a tile that may
+/// complete a yakuman ([`defense::risks_yakuman`]), which costs several times
+/// as much.
 const LAST_TENPAI_WORTH: f64 = 1900.0;
 
 /// #186, #407: never discard dangerously on the CPU's last discard.
@@ -965,7 +966,7 @@ fn last_discard_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 
     let tenpai = if shanten > 0 {
         0.0
     } else if ctx.config.personality != CpuPersonality::Defensive
-        && !defense::feeds_yakuman(c.tile, state, ctx.config)
+        && !defense::risks_yakuman(c.tile, state, ctx.config)
         && ctx.config.applies(HeuristicGroup::LastTenpai)
     {
         LAST_TENPAI_WORTH
