@@ -2788,7 +2788,7 @@ const DEAL_IN_POINTS: f64 = 5700.0;
 /// [`copy_weight`]: the weighted copies to the power 0.75, times
 /// `(tiles left / 40)` to the power 0.65, less against another riichi. Each
 /// wait's own draws count for the points of a self-draw, the rest for those of
-/// a ron.
+/// a ron. A tenpai that can ron never scores below its self-draws alone.
 pub(crate) fn riichi_worth(
     state: &CpuGameState,
     remaining: &[Tile],
@@ -2831,8 +2831,9 @@ pub(crate) fn riichi_worth(
     let win = if is_furiten_after(state, &waits, discard) {
         by_draw
     } else {
-        // A cheap ron can come before a self-draw worth several times as much,
-        // but we may pass on it, so it never makes the hand worth less.
+        // Not an estimate but an adjustment, so that furiten is never a bonus:
+        // a cheap ron can come before a self-draw worth several times as much.
+        // This CPU always takes that ron, so the floor can overrate the hand.
         expected(drawn + called, drawn_points + called_points).max(by_draw)
     };
     win - (1.0 - safety) / defense::RISK_PER_RATE * DEAL_IN_POINTS
