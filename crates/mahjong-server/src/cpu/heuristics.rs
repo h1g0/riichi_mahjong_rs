@@ -202,7 +202,7 @@ heuristic_groups! {
     /// discard leads to.
     PointsAhead => Advanced,
     /// One or two steps from tenpai, no call that lowers the points the hand
-    /// can expect to win.
+    /// can expect to win, or by more than a fifth if it makes the hand tenpai.
     WorthwhileCall => Advanced,
     /// Three or more steps from tenpai, no call but the pon of a value
     /// honour; against a riichi, none from two steps. Speedy CPUs are exempt.
@@ -236,6 +236,9 @@ heuristic_groups! {
     /// where [`Self::LastDiscard`] breaks it for any dangerous tile.
     /// Defensive CPUs are exempt.
     LastTenpai => Advanced,
+    /// Pon a value honour that brings the hand no closer to tenpai, unless
+    /// that lowers the points the hand can expect to win.
+    WorthwhilePon => Advanced,
     // The groups below are off by default; see `OFF_BY_DEFAULT`.
     /// Keep one safe tile until tenpai, for the first discard after a
     /// riichi (#400). Off by default.
@@ -1842,7 +1845,8 @@ pub enum CallJudgement {
 /// - pon value-honour pairs early (#163, weak+), whatever the
 ///   personality.
 ///
-/// The caller has already verified the call lowers the shanten.
+/// The caller has already verified that the call lowers the shanten, or is
+/// worth it all the same ([`is_worthwhile_honour_pon`]).
 pub fn judge_pon(ctx: &CallContext, called_tile: Tile) -> CallJudgement {
     if !ctx.config.heuristics_enabled {
         return CallJudgement::Neutral;
@@ -2271,18 +2275,91 @@ fn is_distant_call(ctx: &CallContext, yakuhai: bool) -> bool {
     (steps >= 3 && !yakuhai) || (steps >= 2 && ctx.state.opponent_in_riichi())
 }
 
-/// Whether a call one or two steps from tenpai leaves fewer points to expect
-/// than passing on it: it speeds the hand up, but gives up the riichi and
-/// often a yaku or the better shape.
+/// Share of the points to expect that a call must leave at the least if it
+/// makes the hand tenpai. The tenpai makes up for the rest: the hand is over
+/// sooner, and the draw pays it. Two steps away, that made no difference.
+const TENPAI_CALL_SHARE: f64 = 0.8;
+
+/// Whether a call one or two steps from tenpai leaves too few of the points the
+/// hand can expect without it: it speeds the hand up, but gives up the riichi
+/// and often a yaku or the better shape.
 fn is_losing_call(state: &CpuGameState, hand_after: &[Tile], melds_after: &[Meld]) -> bool {
     // Where any win settles the placement, its points do not matter.
     if any_win_will_do(state) {
         return false;
     }
     let steps = steps_before_call(state);
-    (1..=2).contains(&steps)
-        && expected_points_after_call(state, hand_after, melds_after)
-            < expected_points(state, steps as usize)
+    if !(1..=2).contains(&steps) {
+        return false;
+    }
+    // A call one step away may also leave the hand where it is, for a yaku or
+    // for more tiles to draw.
+    let share = if leaves_tenpai(hand_after, melds_after) {
+        TENPAI_CALL_SHARE
+    } else {
+        1.0
+    };
+    expected_points_after_call(state, hand_after, melds_after)
+        < share * expected_points(state, steps as usize)
+}
+
+/// Whether the hand after a call is tenpai with one of the discards allowed.
+fn leaves_tenpai(hand_after: &[Tile], melds_after: &[Meld]) -> bool {
+    let forbidden = melds_after
+        .last()
+        .map(Meld::forbidden_swap_tiles)
+        .unwrap_or_default();
+    (0..hand_after.len())
+        .filter(|&i| !forbidden.contains(&hand_after[i].get()))
+        .any(|i| {
+            let mut rest = hand_after.to_vec();
+            rest.remove(i);
+            calc_shanten_number(&Hand::new_with_melds(rest, melds_after.to_vec(), None)).is_ready()
+        })
+}
+
+/// Whether the pon of a value honour is worth it though it brings the hand no
+/// closer to tenpai: with its yaku secured, the hand can call for all the rest.
+/// A hand with three of them has the yaku already.
+///
+/// One or two steps from tenpai, the points to expect decide, even where the
+/// pon leads from one step for Seven Pairs to two. They are not searched
+/// deeper than that, and no other pon that leaves the hand farther gained
+/// anything when played out, so those are refused. Farther away, only a CPU
+/// that likes to call gives up its closed hand.
+///
+/// Against a riichi there is no time for it, nor with too few turns left to
+/// win at a step a turn: then both hands can expect nothing, and the pon costs
+/// a draw that could still make tenpai. A hand that is as close to Thirteen
+/// Orphans has better to do.
+pub(crate) fn is_worthwhile_honour_pon(ctx: &CallContext, called_tile: Tile) -> bool {
+    let state = ctx.state;
+    let held = state
+        .my_hand
+        .iter()
+        .filter(|t| t.get() == called_tile.get());
+    if state.opponent_in_riichi() || held.count() > 2 {
+        return false;
+    }
+    let steps = steps_before_call(state);
+    let hand = Hand::new_with_melds(state.my_hand.clone(), state.my_melds_for_analysis(), None);
+    if steps < 1 || calc_shanten_number_by_form(&hand, Form::ThirteenOrphans).as_i32() <= steps {
+        return false;
+    }
+    let Some((hand_after, melds_after)) = hand_after_pon(state, called_tile) else {
+        return false;
+    };
+    let after = Hand::new_with_melds(hand_after.clone(), melds_after.clone(), None);
+    let steps_after = calc_shanten_number(&after).as_i32();
+    let turns = (state.remaining_tiles / state.player_count()) as i32;
+    if steps_after > steps.max(2) || steps_after >= turns {
+        return false;
+    }
+    if steps > 2 {
+        return ctx.config.params.call_aggressiveness >= 0.5;
+    }
+    let points = expected_points_after_call(state, &hand_after, &melds_after);
+    points > 0.0 && points >= expected_points(state, steps as usize)
 }
 
 /// #402: tiles left that advance the hand after a call, after its best
