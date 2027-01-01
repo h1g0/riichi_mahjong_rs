@@ -169,7 +169,7 @@ pub struct CpuConfig {
     /// Bit mask of [`HeuristicGroup`]s switched off on their own: those in
     /// [`HeuristicGroup::OFF_BY_DEFAULT`] and those switched off with
     /// [`CpuConfig::without_group`].
-    disabled_groups: u64,
+    disabled_groups: u128,
     /// How the CPU calls; `None` follows the personality (#403). The call
     /// restrictions of the heuristics apply either way.
     pub call_style: Option<CallStyle>,
@@ -281,14 +281,14 @@ impl CpuConfig {
     }
 }
 
-pub(crate) fn group_bit(group: HeuristicGroup) -> u64 {
+pub(crate) fn group_bit(group: HeuristicGroup) -> u128 {
     1 << group as u32
 }
 
 thread_local! {
     /// Bit mask of the groups recorded by [`CpuConfig::applies`] on this
     /// thread since the last [`take_applied_groups`].
-    static APPLIED_GROUPS: Cell<u64> = const { Cell::new(0) };
+    static APPLIED_GROUPS: Cell<u128> = const { Cell::new(0) };
 }
 
 fn record_applied(group: HeuristicGroup) {
@@ -297,7 +297,7 @@ fn record_applied(group: HeuristicGroup) {
 
 /// Returns and clears the groups that had a say on this thread (#410), as
 /// a bit mask of [`group_bit`]s.
-pub(crate) fn take_applied_groups() -> u64 {
+pub(crate) fn take_applied_groups() -> u128 {
     APPLIED_GROUPS.with(|applied| applied.replace(0))
 }
 

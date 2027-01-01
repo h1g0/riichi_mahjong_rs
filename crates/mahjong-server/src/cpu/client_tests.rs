@@ -3513,6 +3513,149 @@ fn test_no_dangerous_push_for_a_narrow_shape() {
     assert!(!folds(&normal, Wind::West, even));
 }
 
+/// 68m 1223p 789p 45s and a Green pair, one step from tenpai with 7p drawn:
+/// it throws 2p for the shape.
+const ONE_STEP_THROWING_2P: [u32; 13] = [
+    Tile::M6,
+    Tile::M8,
+    Tile::P1,
+    Tile::P2,
+    Tile::P2,
+    Tile::P3,
+    Tile::P7,
+    Tile::P8,
+    Tile::P9,
+    Tile::S4,
+    Tile::S5,
+    Tile::Z6,
+    Tile::Z6,
+];
+
+/// 3566m 3668p 789s and a South pair, two steps from tenpai with 7s drawn: it
+/// throws 3p.
+const TWO_STEPS_THROWING_3P: [u32; 13] = [
+    Tile::M3,
+    Tile::M5,
+    Tile::M6,
+    Tile::M6,
+    Tile::P3,
+    Tile::P6,
+    Tile::P6,
+    Tile::P8,
+    Tile::S7,
+    Tile::S8,
+    Tile::S9,
+    Tile::Z2,
+    Tile::Z2,
+];
+
+/// What `config` discards from `hand` after drawing `drawn`, when seat 2 is in
+/// riichi with 9m, 1s, 9p, South and North in the river. `change` sets the
+/// rest of the state.
+fn discard_against_riichi(
+    config: &CpuConfig,
+    hand: &[u32; 13],
+    drawn: u32,
+    change: fn(&mut CpuGameState),
+) -> u32 {
+    let mut client = CpuClient::new(config.clone());
+    client.handle_event(&game_started_event(Wind::South, types(hand)));
+    client.state.player_riichi[2] = true;
+    client.state.all_discards[2] = types(&[Tile::Z4, Tile::M9, Tile::S1, Tile::P9, Tile::Z2]);
+    client.state.dora_indicators = types(&[Tile::Z1]);
+    change(&mut client.state);
+    let action = draw_mid_hand(&mut client, drawn);
+    thrown_tile(&action, drawn).expect("a discard")
+}
+
+#[test]
+fn test_no_push_that_risks_more_than_the_hand_can_win() {
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let without = strong.clone().without_group(HeuristicGroup::WorthwhilePush);
+    for (hand, drawn, push, safe) in [
+        (&ONE_STEP_THROWING_2P, Tile::P7, Tile::P2, Tile::P9),
+        (&TWO_STEPS_THROWING_3P, Tile::S7, Tile::P3, Tile::Z2),
+    ] {
+        let discard = |config, change| discard_against_riichi(config, hand, drawn, change);
+        // The rule counts as applied only where it changes the discard.
+        let applied = || take_applied_groups() & group_bit(HeuristicGroup::WorthwhilePush) != 0;
+        take_applied_groups();
+        assert_eq!(discard(&strong, |_| {}), safe);
+        assert!(applied());
+        assert_eq!(discard(&without, |_| {}), push);
+        // Without a riichi there is no risk to weigh.
+        let quiet = discard(&strong, |state| state.player_riichi[2] = false);
+        assert_eq!(quiet, push);
+        assert!(!applied());
+        // Alone in last place in the final hand there is nothing to lose. One
+        // hand earlier there is.
+        fn last(state: &mut CpuGameState) {
+            state.scores = [35000, 12000, 28000, 25000];
+            state.round_number = 3;
+        }
+        assert_eq!(discard(&strong, last), push);
+        let earlier = discard(&strong, |state| {
+            last(state);
+            state.round_number = 2;
+        });
+        assert_eq!(earlier, safe);
+    }
+    // A Green pair of dora pays for the 2p.
+    let valuable = discard_against_riichi(&strong, &ONE_STEP_THROWING_2P, Tile::P7, |state| {
+        state.dora_indicators = types(&[Tile::Z5]);
+    });
+    assert_eq!(valuable, Tile::P2);
+}
+
+#[test]
+fn test_a_push_is_weighed_against_the_safest_tile_even_if_that_is_dangerous() {
+    // PR #478 review: against two riichis every tile can have a safety below
+    // zero. The safest counted as zero, so the risk of the 7p came out at
+    // three times what it is, and the CPU folded.
+    let hand = [
+        Tile::P2,
+        Tile::P2,
+        Tile::P5,
+        Tile::P5,
+        Tile::P5,
+        Tile::P7,
+        Tile::S2,
+        Tile::S2,
+        Tile::S3,
+        Tile::S5,
+        Tile::S7,
+        Tile::S8,
+        Tile::S8,
+    ];
+    let mut client = CpuClient::new(CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced));
+    client.handle_event(&game_started_event(Wind::East, types(&hand)));
+    client.state.dora_indicators = types(&[Tile::P4]);
+    let river = [
+        Tile::M4,
+        Tile::M5,
+        Tile::M6,
+        Tile::P1,
+        Tile::P9,
+        Tile::S1,
+        Tile::S9,
+        Tile::Z1,
+        Tile::Z2,
+        Tile::Z3,
+        Tile::Z4,
+        Tile::Z5,
+        Tile::Z6,
+        Tile::Z7,
+    ];
+    for seat in [1, 2] {
+        client.state.player_riichi[seat] = true;
+        client.state.all_discards[seat] = types(&river);
+    }
+    let action = draw_with_left(&mut client, Tile::S7, 20);
+    let candidates = evaluator::evaluate_discards(&client.state, &client.config);
+    assert!(candidates.iter().all(|c| c.safety < 0.0));
+    assert_eq!(thrown_tile(&action, Tile::S7), Some(Tile::P7));
+}
+
 #[test]
 fn test_a_fold_short_of_tenpai_prefers_genbutsu_to_suji() {
     // Without value the hand folds (#411). 3m is a suji of 6m: it keeps the

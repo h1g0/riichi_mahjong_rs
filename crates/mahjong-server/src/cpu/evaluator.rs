@@ -261,7 +261,8 @@ pub(crate) fn get_yakuhai_types(seat_wind: Wind, round_wind: Wind) -> Vec<TileTy
 }
 
 /// Picks the best discard among the candidates: while `attacking`, the one
-/// for the hand, unless it risks too much ([`heuristics::is_risky_push`]).
+/// for the hand, unless it risks too much ([`heuristics::is_risky_push`] and
+/// [`heuristics::is_losing_push`]).
 pub fn select_best_discard(
     candidates: &[DiscardCandidate],
     config: &CpuConfig,
@@ -305,7 +306,8 @@ pub fn select_best_discard(
 
     scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
-    if heuristics::is_risky_push(&ctx, &candidates[scored[0].0]) {
+    let best = &candidates[scored[0].0];
+    if heuristics::is_risky_push(&ctx, best) || heuristics::is_losing_push(&ctx, best, candidates) {
         return select_best_discard(candidates, config, false, state);
     }
 

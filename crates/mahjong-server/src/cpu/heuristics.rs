@@ -28,7 +28,9 @@ use super::evaluator::{
     DiscardCandidate, count_acceptance, count_acceptance_by, count_dora,
     count_second_acceptance_by, estimate_hand_value, get_yakuhai_types, pei_dora_count,
 };
-use super::lookahead::{Lookahead, expected_points, expected_points_after_call};
+use super::lookahead::{
+    Lookahead, expected_points, expected_points_after_call, expected_points_after_discard,
+};
 use super::state::CpuGameState;
 use super::yaku_route::yaku_aware_shanten;
 
@@ -213,6 +215,9 @@ heuristic_groups! {
     /// One step from tenpai against a riichi, fold rather than push a
     /// dangerous tile for a narrow shape.
     RiskyPush => Advanced,
+    /// One or two steps from tenpai against a riichi, fold where the points
+    /// the hand can expect to win do not pay for the risk of its discard.
+    WorthwhilePush => Advanced,
     /// Judge a tile's danger by how often its kind deals in and how many
     /// two-sided waits are still open, in place of [`Self::ReadingDetail`]'s
     /// rough order, and add up the danger of every threat. Strong only.
@@ -368,8 +373,8 @@ impl HeuristicGroup {
     ];
 }
 
-// The disabled groups are kept as a `u64` bit mask in `CpuConfig`.
-const _: () = assert!(HeuristicGroup::ALL.len() <= u64::BITS as usize);
+// The disabled groups are kept as a `u128` bit mask in `CpuConfig`.
+const _: () = assert!(HeuristicGroup::ALL.len() <= u128::BITS as usize);
 
 /// Context for computing discard adjustments.
 pub struct DiscardContext<'a> {
@@ -993,7 +998,7 @@ const PUSH_SAFETY_WEIGHT: f64 = 40.0;
 ///
 /// Safety can fall far below 0.0 under [`HeuristicGroup::DealInRates`], so it
 /// counts from 0.0 up here: whether a tile is too dangerous to push at all is
-/// for [`judge_push`] and [`is_risky_push`] to say.
+/// for [`judge_push`], [`is_risky_push`] and [`is_losing_push`] to say.
 fn push_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
     if !ctx.attacking || !defense::any_threat(ctx.state, ctx.config) {
         return 0.0;
@@ -1033,6 +1038,53 @@ pub(crate) fn is_risky_push(ctx: &DiscardContext, best: &DiscardCandidate) -> bo
         && state.opponent_in_riichi()
         && !state.is_sole_last()
         && ctx.config.applies(HeuristicGroup::RiskyPush)
+}
+
+/// Points a push must expect for each step from tenpai, if its discard were
+/// certain to deal in. A deal-in costs about 6,000, and the hand that pushes on
+/// has more dangerous tiles to discard on its way.
+///
+/// Over 4,000 self-play games with both answers played out, folding below this
+/// gained 0.010 ± 0.002 in placement a game. 12,000 gained as much, 8,000 and
+/// 14,000 less.
+const PUSH_COST_PER_STEP: f64 = 10000.0;
+
+/// Whether the best discard of a hand one or two steps from tenpai risks more
+/// against a riichi than the hand can expect to win. The safest of
+/// `candidates` sets the risk of folding, as a hand without a safe tile risks
+/// something either way.
+///
+/// The dealer folds such a hand too, since a win as dealer is in the points to
+/// expect. Alone in last place in the final hand, there is nothing to lose.
+pub(crate) fn is_losing_push(
+    ctx: &DiscardContext,
+    best: &DiscardCandidate,
+    candidates: &[DiscardCandidate],
+) -> bool {
+    let state = ctx.state;
+    let steps = best.shanten.as_i32();
+    // The search is costly, so it runs last and only with the group on. Only
+    // the safety by deal-in rates is a chance of dealing in.
+    if !ctx.attacking
+        || !(1..=2).contains(&steps)
+        || !ctx.config.uses(HeuristicGroup::WorthwhilePush)
+        || !ctx.config.uses(HeuristicGroup::DealInRates)
+        || !state.opponent_in_riichi()
+        || (state.is_final_round() && state.is_sole_last())
+    {
+        return false;
+    }
+    // The risks of several threats add up, so even this can be below zero.
+    let safest = candidates
+        .iter()
+        .map(|c| c.safety)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let risk = (safest - best.safety) / defense::RISK_PER_RATE;
+    let cost = risk * f64::from(steps) * PUSH_COST_PER_STEP;
+    cost > 0.0
+        && tiles_after_discard(state, best.tile)
+            .is_some_and(|hand| expected_points_after_discard(state, hand, steps as usize) < cost)
+        && ctx.config.applies(HeuristicGroup::WorthwhilePush)
 }
 
 /// Extra weight of hand value in discards while far behind (#430), on top
