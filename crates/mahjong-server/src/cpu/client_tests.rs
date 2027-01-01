@@ -3608,6 +3608,55 @@ fn test_no_push_that_risks_more_than_the_hand_can_win() {
 }
 
 #[test]
+fn test_a_push_is_weighed_against_the_safest_tile_even_if_that_is_dangerous() {
+    // PR #478 review: against two riichis every tile can have a safety below
+    // zero. The safest counted as zero, so the risk of the 7p came out at
+    // three times what it is, and the CPU folded.
+    let hand = [
+        Tile::P2,
+        Tile::P2,
+        Tile::P5,
+        Tile::P5,
+        Tile::P5,
+        Tile::P7,
+        Tile::S2,
+        Tile::S2,
+        Tile::S3,
+        Tile::S5,
+        Tile::S7,
+        Tile::S8,
+        Tile::S8,
+    ];
+    let mut client = CpuClient::new(CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced));
+    client.handle_event(&game_started_event(Wind::East, types(&hand)));
+    client.state.dora_indicators = types(&[Tile::P4]);
+    let river = [
+        Tile::M4,
+        Tile::M5,
+        Tile::M6,
+        Tile::P1,
+        Tile::P9,
+        Tile::S1,
+        Tile::S9,
+        Tile::Z1,
+        Tile::Z2,
+        Tile::Z3,
+        Tile::Z4,
+        Tile::Z5,
+        Tile::Z6,
+        Tile::Z7,
+    ];
+    for seat in [1, 2] {
+        client.state.player_riichi[seat] = true;
+        client.state.all_discards[seat] = types(&river);
+    }
+    let action = draw_with_left(&mut client, Tile::S7, 20);
+    let candidates = evaluator::evaluate_discards(&client.state, &client.config);
+    assert!(candidates.iter().all(|c| c.safety < 0.0));
+    assert_eq!(thrown_tile(&action, Tile::S7), Some(Tile::P7));
+}
+
+#[test]
 fn test_a_fold_short_of_tenpai_prefers_genbutsu_to_suji() {
     // Without value the hand folds (#411). 3m is a suji of 6m: it keeps the
     // hand a step from tenpai, but only 9m and 1s are certain to be safe.

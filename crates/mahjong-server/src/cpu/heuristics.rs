@@ -998,7 +998,7 @@ const PUSH_SAFETY_WEIGHT: f64 = 40.0;
 ///
 /// Safety can fall far below 0.0 under [`HeuristicGroup::DealInRates`], so it
 /// counts from 0.0 up here: whether a tile is too dangerous to push at all is
-/// for [`judge_push`] and [`is_risky_push`] to say.
+/// for [`judge_push`], [`is_risky_push`] and [`is_losing_push`] to say.
 fn push_safety_bonus(ctx: &DiscardContext, c: &DiscardCandidate) -> f64 {
     if !ctx.attacking || !defense::any_threat(ctx.state, ctx.config) {
         return 0.0;
@@ -1074,7 +1074,11 @@ pub(crate) fn is_losing_push(
     {
         return false;
     }
-    let safest = candidates.iter().map(|c| c.safety).fold(0.0, f64::max);
+    // The risks of several threats add up, so even this can be below zero.
+    let safest = candidates
+        .iter()
+        .map(|c| c.safety)
+        .fold(f64::NEG_INFINITY, f64::max);
     let risk = (safest - best.safety) / defense::RISK_PER_RATE;
     let cost = risk * f64::from(steps) * PUSH_COST_PER_STEP;
     cost > 0.0
