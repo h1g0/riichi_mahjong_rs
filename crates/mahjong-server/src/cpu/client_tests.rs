@@ -1808,25 +1808,26 @@ fn test_strong_pons_a_value_honour_that_keeps_the_distance() {
     assert!(!pons(&strong, &norths, Tile::Z4));
 }
 
+/// 36m 227p 13445s, an East pair and a Red: three steps from tenpai with an East
+/// pon or without.
+const EAST_PAIR_THREE_STEPS: [u32; 13] = [
+    Tile::M3,
+    Tile::M6,
+    Tile::P2,
+    Tile::P2,
+    Tile::P7,
+    Tile::S1,
+    Tile::S3,
+    Tile::S4,
+    Tile::S4,
+    Tile::S5,
+    Tile::Z1,
+    Tile::Z1,
+    Tile::Z7,
+];
+
 #[test]
 fn test_far_from_tenpai_only_a_cpu_that_calls_pons_for_the_yaku_alone() {
-    // 36m 227p 13445s, an East pair and a Red: three steps from tenpai with an
-    // East pon or without.
-    let far = [
-        Tile::M3,
-        Tile::M6,
-        Tile::P2,
-        Tile::P2,
-        Tile::P7,
-        Tile::S1,
-        Tile::S3,
-        Tile::S4,
-        Tile::S4,
-        Tile::S5,
-        Tile::Z1,
-        Tile::Z1,
-        Tile::Z7,
-    ];
     for (personality, expected) in [
         (CpuPersonality::Balanced, true),
         (CpuPersonality::Speedy, true),
@@ -1834,7 +1835,7 @@ fn test_far_from_tenpai_only_a_cpu_that_calls_pons_for_the_yaku_alone() {
         (CpuPersonality::Defensive, false),
     ] {
         let config = CpuConfig::new(CpuLevel::Strong, personality);
-        let pons = offered(config, &far, Tile::Z1).should_pon();
+        let pons = offered(config, &EAST_PAIR_THREE_STEPS, Tile::Z1).should_pon();
         assert_eq!(pons, expected, "{personality:?}");
     }
 
@@ -1921,6 +1922,31 @@ fn test_worthwhile_pon_leaves_seven_pairs_two_steps_at_most() {
     // One step from Seven Pairs, the pon leaves two. It can expect more points
     // all the same, and made more when played out.
     assert!(pons(FIVE_PAIRS_WITH_EAST));
+}
+
+#[test]
+fn test_worthwhile_pon_needs_the_turns_to_win() {
+    // PR #477 review: with one tile left, both hands could expect nothing, so
+    // the pon passed as no loss. It gave up the last draw, which makes the five
+    // pairs tenpai.
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let pons = |hand: [u32; 13], left: usize| {
+        let mut client = offered(strong.clone(), &hand, Tile::Z1);
+        client.state.remaining_tiles = left;
+        client.should_pon()
+    };
+    // Two steps from tenpai after the pon, the hand wins on the third turn at
+    // the earliest; three steps away, on the fourth.
+    for (hand, least) in [
+        (FIVE_PAIRS_WITH_EAST, 12),
+        (EAST_HEAD_TWO_STEPS, 12),
+        (EAST_PAIR_THREE_STEPS, 16),
+    ] {
+        for left in [1, 4, least - 1] {
+            assert!(!pons(hand, left), "{hand:?}, {left}");
+        }
+        assert!(pons(hand, least + 8), "{hand:?}");
+    }
 }
 
 #[test]

@@ -2326,9 +2326,12 @@ fn leaves_tenpai(hand_after: &[Tile], melds_after: &[Meld]) -> bool {
 /// pon leads from one step for Seven Pairs to two. They are not searched
 /// deeper than that, and no other pon that leaves the hand farther gained
 /// anything when played out, so those are refused. Farther away, only a CPU
-/// that likes to call gives up its closed hand. Against a riichi there is no
-/// time for it, and a hand that is as close to Thirteen Orphans has better to
-/// do.
+/// that likes to call gives up its closed hand.
+///
+/// Against a riichi there is no time for it, nor with too few turns left to
+/// win at a step a turn: then both hands can expect nothing, and the pon costs
+/// a draw that could still make tenpai. A hand that is as close to Thirteen
+/// Orphans has better to do.
 pub(crate) fn is_worthwhile_honour_pon(ctx: &CallContext, called_tile: Tile) -> bool {
     let state = ctx.state;
     let held = state
@@ -2347,14 +2350,16 @@ pub(crate) fn is_worthwhile_honour_pon(ctx: &CallContext, called_tile: Tile) -> 
         return false;
     };
     let after = Hand::new_with_melds(hand_after.clone(), melds_after.clone(), None);
-    if calc_shanten_number(&after).as_i32() > steps.max(2) {
+    let steps_after = calc_shanten_number(&after).as_i32();
+    let turns = (state.remaining_tiles / state.player_count()) as i32;
+    if steps_after > steps.max(2) || steps_after >= turns {
         return false;
     }
     if steps > 2 {
         return ctx.config.params.call_aggressiveness >= 0.5;
     }
-    expected_points_after_call(state, &hand_after, &melds_after)
-        >= expected_points(state, steps as usize)
+    let points = expected_points_after_call(state, &hand_after, &melds_after);
+    points > 0.0 && points >= expected_points(state, steps as usize)
 }
 
 /// #402: tiles left that advance the hand after a call, after its best
