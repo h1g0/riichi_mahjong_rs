@@ -135,6 +135,7 @@ fn test_looking_ahead_and_deal_in_rates_are_for_strong_only() {
         HeuristicGroup::WorthwhileCall,
         HeuristicGroup::WorthwhilePon,
         HeuristicGroup::RiskyPush,
+        HeuristicGroup::WorthwhilePush,
         HeuristicGroup::DealInRates,
     ] {
         assert_eq!(group.tier(), HeuristicTier::Advanced, "{group:?}");
@@ -5815,6 +5816,75 @@ fn test_points_ahead_keep_the_draw_that_completes_a_yaku() {
         let candidates = evaluate_discards(&state, &config);
         let discard = select_best_discard(&candidates, &config, true, &state);
         assert_eq!(discard.map(|t| t.get()), Some(tile), "{remaining_tiles}");
+    }
+}
+
+#[test]
+fn test_a_push_must_pay_for_its_risk_over_the_safest_tile() {
+    // 68m 1223p 7789p 45s and a Green pair, one step from tenpai without the
+    // 2p; 3566m 3668p 7789s and a South pair, two without the 3p.
+    let one_step = [
+        Tile::M6,
+        Tile::M8,
+        Tile::P1,
+        Tile::P2,
+        Tile::P2,
+        Tile::P3,
+        Tile::P7,
+        Tile::P7,
+        Tile::P8,
+        Tile::P9,
+        Tile::S4,
+        Tile::S5,
+        Tile::Z6,
+        Tile::Z6,
+    ];
+    let two_steps = [
+        Tile::M3,
+        Tile::M5,
+        Tile::M6,
+        Tile::M6,
+        Tile::P3,
+        Tile::P6,
+        Tile::P6,
+        Tile::P8,
+        Tile::S7,
+        Tile::S7,
+        Tile::S8,
+        Tile::S9,
+        Tile::Z2,
+        Tile::Z2,
+    ];
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let rough = strong.clone().without_group(HeuristicGroup::DealInRates);
+    for (hand, tile, steps) in [(one_step, Tile::P2, 1), (two_steps, Tile::P3, 2)] {
+        let mut state = CpuGameState::new();
+        state.my_seat_wind = Wind::South;
+        state.my_hand = tiles(&hand);
+        state.remaining_tiles = 40;
+        state.player_riichi[2] = true;
+        let rest = tiles_after_discard(&state, Tile::new(tile)).unwrap();
+        let points = expected_points_after_discard(&state, rest, steps);
+        // The chance of dealing in that the points just pay for.
+        let fair = points / (steps as f64 * PUSH_COST_PER_STEP);
+        let candidates = evaluate_discards(&state, &strong);
+        let best = candidates.iter().find(|c| c.tile.get() == tile).unwrap();
+        assert_eq!(best.shanten.as_i32(), steps as i32);
+        let folds = |config: &CpuConfig, rate: f64, safest: f64| {
+            let with_rate = |rate: f64| DiscardCandidate {
+                safety: 1.0 - rate * defense::RISK_PER_RATE,
+                ..best.clone()
+            };
+            let (best, safest) = (with_rate(rate), with_rate(safest));
+            is_losing_push(&attack_ctx(&state, config), &best, &[best.clone(), safest])
+        };
+        assert!(folds(&strong, 1.1 * fair, 0.0), "{steps}");
+        assert!(!folds(&strong, 0.9 * fair, 0.0), "{steps}");
+        // Where the safest tile is risky too, only the difference counts.
+        assert!(folds(&strong, 1.3 * fair, 0.2 * fair), "{steps}");
+        assert!(!folds(&strong, 1.1 * fair, 0.2 * fair), "{steps}");
+        // The rough safeties are no chances of dealing in.
+        assert!(!folds(&rough, 1.1 * fair, 0.0), "{steps}");
     }
 }
 

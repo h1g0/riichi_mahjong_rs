@@ -390,6 +390,17 @@ pub(crate) fn expected_points(state: &CpuGameState, steps: usize) -> f64 {
     expected.last().copied().unwrap_or(0.0)
 }
 
+/// The same after a discard of this turn that leaves `hand`, `steps` draws from
+/// tenpai.
+pub(crate) fn expected_points_after_discard(
+    state: &CpuGameState,
+    hand: Vec<Tile>,
+    steps: usize,
+) -> f64 {
+    let expected = Lookahead::new(state, steps).expected(hand);
+    expected.last().copied().unwrap_or(0.0)
+}
+
 /// The same after a call that leaves `hand` and `melds`, the called one last,
 /// with the best of the discards allowed that stay nearest to tenpai.
 pub(crate) fn expected_points_after_call(
