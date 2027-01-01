@@ -2309,34 +2309,60 @@ fn test_last_discard_plays_genbutsu_without_a_draw_left() {
     }
 }
 
+/// 234m 678m 88p 234s 67s, waiting for 5s and 8s.
+const LAST_TENPAI: [u32; 13] = [
+    Tile::M2,
+    Tile::M3,
+    Tile::M4,
+    Tile::M6,
+    Tile::M7,
+    Tile::M8,
+    Tile::P8,
+    Tile::P8,
+    Tile::S2,
+    Tile::S3,
+    Tile::S4,
+    Tile::S6,
+    Tile::S7,
+];
+
+/// Whether `config` keeps [`LAST_TENPAI`] by throwing `drawn` as its last
+/// discard, rather than break it with the genbutsu 4s or 8p. `threaten` makes
+/// the opponent in seat 2 dangerous.
+fn keeps_last_tenpai(config: CpuConfig, drawn: u32, threaten: fn(&mut CpuGameState)) -> bool {
+    let mut client = CpuClient::new(config);
+    client.handle_event(&game_started_event(Wind::South, types(&LAST_TENPAI)));
+    client.state.all_discards[2] = types(&[Tile::Z2, Tile::S4, Tile::P8, Tile::Z1]);
+    threaten(&mut client.state);
+    let action = client.handle_event(&late_draw_event(drawn, 2, false));
+    matches!(action, Some(ClientAction::Discard { tile: None }))
+}
+
 #[test]
 fn test_strong_keeps_tenpai_with_a_dangerous_last_discard() {
-    // Only 5p keeps the tenpai. 4s and 8p are genbutsu and break it.
-    let hand = types(&[
-        Tile::M2,
-        Tile::M3,
-        Tile::M4,
-        Tile::M6,
-        Tile::M7,
-        Tile::M8,
-        Tile::P8,
-        Tile::P8,
-        Tile::S2,
-        Tile::S3,
-        Tile::S4,
-        Tile::S6,
-        Tile::S7,
-    ]);
     let keeps = |level| {
-        let mut client = CpuClient::new(CpuConfig::new(level, CpuPersonality::Balanced));
-        client.handle_event(&game_started_event(Wind::South, hand.clone()));
-        client.state.player_riichi[2] = true;
-        client.state.all_discards[2] = types(&[Tile::Z2, Tile::S4, Tile::P8, Tile::Z1]);
-        let action = client.handle_event(&late_draw_event(Tile::P5, 2, false));
-        matches!(action, Some(ClientAction::Discard { tile: None }))
+        let config = CpuConfig::new(level, CpuPersonality::Balanced);
+        keeps_last_tenpai(config, Tile::P5, |state| state.player_riichi[2] = true)
     };
     assert!(keeps(CpuLevel::Strong));
     assert!(!keeps(CpuLevel::Normal));
+}
+
+#[test]
+fn test_last_tenpai_is_not_worth_feeding_a_yakuman() {
+    // PR #476 review: West has called White and Green, and Red is live. Its
+    // safety says little of what Big Three Dragons costs, so the worth of the
+    // tenpai outweighed it.
+    fn two_dragons(state: &mut CpuGameState) {
+        state.player_melds[2] = vec![
+            open_meld(MeldType::Pon, [Tile::Z5, Tile::Z5, Tile::Z5]),
+            open_meld(MeldType::Pon, [Tile::Z6, Tile::Z6, Tile::Z6]),
+        ];
+    }
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    assert!(!keeps_last_tenpai(strong.clone(), Tile::Z7, two_dragons));
+    // Any other tile costs no more than usual.
+    assert!(keeps_last_tenpai(strong, Tile::P5, two_dragons));
 }
 
 #[test]

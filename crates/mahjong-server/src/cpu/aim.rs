@@ -169,8 +169,11 @@ fn locked_form(state: &CpuGameState, config: &CpuConfig) -> Option<Aim> {
     if !config.uses(HeuristicGroup::FormAim) {
         return None;
     }
-    let orphans = config.uses(HeuristicGroup::Kokushi) && !too_few_orphans(state, config);
-    match preferred_form(state, orphans) {
+    let mut form = preferred_form(state, config.uses(HeuristicGroup::Kokushi));
+    if form == Form::ThirteenOrphans && too_few_orphans(state, config) {
+        form = preferred_form(state, false);
+    }
+    match form {
         Form::SevenPairs => Some(Aim::SevenPairs),
         Form::ThirteenOrphans => Some(Aim::ThirteenOrphans),
         _ => None,
