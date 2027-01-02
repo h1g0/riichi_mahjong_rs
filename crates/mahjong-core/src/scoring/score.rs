@@ -207,12 +207,22 @@ pub fn calculate_score(
 /// search for the shanten number takes longer than the scoring.
 ///
 /// Returns `None` when the hand is not complete, or has no yaku. Nagashi
-/// Mangan is not considered.
+/// Mangan is not a win by a complete hand: `status.is_nagashi_mangan` is
+/// ignored, and only [`calculate_score`] scores it.
 pub fn calculate_complete_hand_score(
     hand: &Hand,
     status: &Status,
     settings: &Settings,
 ) -> Result<Option<ScoreResult>> {
+    if status.is_nagashi_mangan {
+        // The yaku checker would return Nagashi Mangan alone.
+        let status = Status {
+            is_nagashi_mangan: false,
+            ..status.clone()
+        };
+        return calculate_complete_hand_score(hand, &status, settings);
+    }
+
     let variants = HandAnalyzer::winning_variants(hand)?;
     if variants.is_empty() {
         // The fast shanten search must not turn a rearrangement of fixed meld
@@ -651,6 +661,35 @@ mod tests {
                     assert_eq!(score, expected, "{hand:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn test_a_complete_hand_score_ignores_nagashi_mangan() {
+        // PR #479 review. By ron: Riichi and Pinfu, no yaku, and a hand one
+        // step from complete.
+        let settings = Settings::new();
+        for (hand, riichi, scores) in [
+            ("123456m234p6799s 5s", true, true),
+            ("123m456678p1399s 2s", false, false),
+            ("123456m234p6799s 1s", true, false),
+        ] {
+            let hand = Hand::from(hand);
+            let mut status = Status::new();
+            status.has_claimed_riichi = riichi;
+            let expected = calculate_complete_hand_score(&hand, &status, &settings).unwrap();
+            assert_eq!(expected.is_some(), scores, "{hand:?}");
+            status.is_nagashi_mangan = true;
+            let score = calculate_complete_hand_score(&hand, &status, &settings).unwrap();
+            assert_eq!(score, expected, "{hand:?}");
+
+            // `calculate_score` is the one to score it.
+            let analyzer = HandAnalyzer::new(&hand).unwrap();
+            let nagashi = calculate_score(&analyzer, &hand, &status, &settings).unwrap();
+            assert_eq!(
+                nagashi.unwrap().yaku_list,
+                vec![(ScoreItem::Yaku(Kind::NagashiMangan), 5)]
+            );
         }
     }
 
