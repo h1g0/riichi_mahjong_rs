@@ -27,6 +27,10 @@ type Win = (f64, f64);
 /// left after it.
 type Step = (f64, Vec<f64>);
 
+/// The tiles of a hand, the tiles of the melds called on the way to it, and
+/// the kind redrawn on the way (see [`Lookahead::redrawn`]).
+type Key = (Vec<Tile>, Vec<Tile>, Option<usize>);
+
 /// Adds up the points that hands our tiles lead to can win.
 ///
 /// One of these serves every discard of a turn: discards made in another
@@ -46,10 +50,12 @@ pub(crate) struct Lookahead<'a> {
     visible: [u8; 34],
     /// The kinds we have discarded this hand.
     discarded: [bool; 34],
+    /// The kind of this turn's discard, once the way has brought a copy back:
+    /// the hand no longer shows that we discarded it.
+    redrawn: Option<usize>,
     riichi: RiichiTiming,
     known: BTreeMap<Vec<Tile>, f64>,
-    /// By the hand and the tiles of the melds called on the way.
-    expected: BTreeMap<(Vec<Tile>, Vec<Tile>), Vec<f64>>,
+    expected: BTreeMap<Key, Vec<f64>>,
 }
 
 impl<'a> Lookahead<'a> {
@@ -88,6 +94,7 @@ impl<'a> Lookahead<'a> {
             held,
             visible: state.visible_tile_counts(),
             discarded,
+            redrawn: None,
             riichi,
             known: BTreeMap::new(),
             expected: BTreeMap::new(),
@@ -144,22 +151,25 @@ impl<'a> Lookahead<'a> {
     /// leave the hand as it is.
     fn expected(&mut self, mut hand: Vec<Tile>) -> Vec<f64> {
         hand.sort();
-        let key = (hand.clone(), self.calls_on_the_way());
-        if let Some(expected) = self.expected.get(&key) {
-            return expected.clone();
-        }
-        let (wins, steps) = self.events(&hand);
-        let expected = by_turns_left(&wins, &steps, self.turns());
-        self.expected.insert(key, expected.clone());
+        // A kind that no longer advances the hand never will, so it does not
+        // matter that it was redrawn.
+        let redrawn = self.redrawn;
+        self.redrawn = redrawn.filter(|&kind| self.is_useful(kind, &hand));
+        let key = (hand, self.calls_on_the_way(), self.redrawn);
+        let expected = self.expected.get(&key).cloned().unwrap_or_else(|| {
+            let (wins, steps) = self.events(&key.0);
+            let expected = by_turns_left(&wins, &steps, self.turns());
+            self.expected.insert(key, expected.clone());
+            expected
+        });
+        self.redrawn = redrawn;
         expected
     }
 
     /// The same for the sorted `hand`, where the first draw to change it may
     /// also better its shape: a tile that keeps the shanten but leaves a hand
     /// that expects more, such as a floating tile turned into a two-sided
-    /// wait. The draws after that advance the hand. Should that tile be
-    /// discarded again on the way to a tenpai that waits on it, the tenpai
-    /// does not count as furiten.
+    /// wait. The draws after that advance the hand.
     fn expected_upgrading(&mut self, hand: &[Tile]) -> Vec<f64> {
         let (wins, mut steps) = self.events(hand);
         let mut counts = count(hand);
@@ -174,7 +184,9 @@ impl<'a> Lookahead<'a> {
                     let mut next = self.after_draw(hand, kind, shanten);
                     next.retain(|next| next != hand);
                     let draw = f64::from(left) / f64::from(self.unseen());
+                    let redrawn = self.redraw(kind, &counts);
                     steps.push((draw, self.best_expected(next, self.turns())));
+                    self.redrawn = redrawn;
                 }
             }
         }
@@ -218,6 +230,7 @@ impl<'a> Lookahead<'a> {
                 }
                 continue;
             }
+            let redrawn = self.redraw(kind, &counts);
             let next = self.after_draw(hand, kind, shanten - 1);
             steps.push((draw, self.best_expected(next, turns)));
             if self.has_called() {
@@ -228,6 +241,7 @@ impl<'a> Lookahead<'a> {
                 steps.push((discard, higher(chi, &pon)));
                 steps.push((discard * (opponents - 1.0), pon));
             }
+            self.redrawn = redrawn;
         }
         // A win without a yaku is none.
         wins.retain(|&(_, points)| points > 0.0);
@@ -332,6 +346,14 @@ impl<'a> Lookahead<'a> {
         expected
     }
 
+    /// Whether `kind` is one of the [`Lookahead::useful`] kinds of `hand`.
+    fn is_useful(&self, kind: usize, hand: &[Tile]) -> bool {
+        let mut counts = count(hand);
+        let shanten = self.shanten(&counts);
+        counts[kind] += 1;
+        self.shanten(&counts) < shanten
+    }
+
     /// The kinds that advance a hand of the tiles `counts`, of a tenpai its
     /// waits, whether or not a copy is left.
     fn useful(&self, counts: &mut TileSummarize, shanten: i32) -> Vec<usize> {
@@ -355,20 +377,37 @@ impl<'a> Lookahead<'a> {
 
     /// The copies of `kind` still to be drawn once we hold `counts`: what
     /// those and the melds called on the way have more of than our tiles now
-    /// has been drawn or called.
+    /// has been drawn or called, and so has a copy of the redrawn kind.
     fn left(&self, kind: usize, counts: &TileSummarize) -> u32 {
-        let taken = (counts[kind] + self.called[kind]).saturating_sub(self.held[kind]);
+        let taken = (counts[kind] + self.called[kind]).saturating_sub(self.held[kind])
+            + u32::from(self.redrawn == Some(kind));
         4_u32.saturating_sub(u32::from(self.visible[kind]) + taken)
     }
 
+    /// Whether a hand of `counts` lacks a copy of `kind` that we hold now and
+    /// so has discarded it.
+    fn lacks(&self, kind: usize, counts: &TileSummarize) -> bool {
+        counts[kind] + self.called[kind] < self.held[kind]
+    }
+
+    /// Notes that `kind` comes to a hand of `counts`, and returns what
+    /// [`Lookahead::redrawn`] was before, to be put back.
+    fn redraw(&mut self, kind: usize, counts: &TileSummarize) -> Option<usize> {
+        let before = self.redrawn;
+        if self.lacks(kind, counts) {
+            self.redrawn = Some(kind);
+        }
+        before
+    }
+
     /// Whether we have discarded one of the `waits` of the tenpai `counts`,
-    /// which rules out a ron on all of them, or do so on the way to it. The
-    /// shortest way never discards a draw nor draws a discard again, so
-    /// those are the kinds that the tenpai holds less of than we do now.
+    /// which rules out a ron on all of them, or do so on the way to it. No
+    /// tenpai waits for a draw discarded on the way, so those are the kinds
+    /// that it holds less of than we do now, and the redrawn one.
     fn is_furiten(&self, waits: &[usize], counts: &TileSummarize) -> bool {
-        waits
-            .iter()
-            .any(|&kind| self.discarded[kind] || counts[kind] + self.called[kind] < self.held[kind])
+        waits.iter().any(|&kind| {
+            self.discarded[kind] || self.redrawn == Some(kind) || self.lacks(kind, counts)
+        })
     }
 
     fn points_of_ron(&self, tenpai: &[Tile], win: usize) -> f64 {
@@ -758,6 +797,66 @@ mod tests {
         let east = Hand::from("123456m23p67s99s1z").tiles().to_vec();
         let points = expected_points_upgrading(&state, [hand, east], 1);
         assert!(points[0] > points[1], "{points:?}");
+    }
+
+    /// Rates together, as the CPU does, every discard of South that leaves the
+    /// hand a step from tenpai, and returns how many there are. Each must be
+    /// worth the same once it lies in the river.
+    fn assert_discards_are_gone(state: &CpuGameState) -> usize {
+        let mut tiles = state.my_hand.clone();
+        tiles.extend(state.my_drawn);
+        tiles.sort();
+        let mut lookahead = Lookahead::new(state, 1);
+        let hands = lookahead.discards(&tiles, &[], 1);
+        for hand in &hands {
+            let mut left = tiles.clone();
+            for tile in hand {
+                left.remove(left.iter().position(|t| t == tile).expect("a held tile"));
+            }
+            let mut after = state.clone();
+            after.my_hand = hand.clone();
+            after.my_drawn = None;
+            after.all_discards[1].extend(left);
+            let after = Lookahead::new(&after, 1).expected_upgrading(hand);
+            for (before, after) in lookahead.expected_upgrading(hand).iter().zip(after) {
+                assert_near(*before, after);
+            }
+        }
+        hands.len()
+    }
+
+    #[test]
+    fn a_discard_drawn_again_is_gone_and_furiten() {
+        use rand::seq::SliceRandom;
+        use rand::{SeedableRng, rngs::StdRng};
+        // PR #479 review. With two 5p in West's river, 5p discarded, and the
+        // last one drawn for East, none is left to make tenpai.
+        let (mut state, _) = holding("123456m789p55s12z");
+        state.my_drawn = Some(Tile::new(Tile::P5));
+        state.all_discards[2] = vec![Tile::new(Tile::P5); 2];
+        assert!(assert_discards_are_gone(&state) > 2);
+
+        // Of 14 tiles close together, any may come back for a better shape or
+        // to advance one.
+        let mut rng = StdRng::seed_from_u64(479);
+        let mut wall: Vec<Tile> = (Tile::M1..=Tile::M9)
+            .chain(Tile::P1..=Tile::P6)
+            .chain([Tile::Z1])
+            .flat_map(|kind| [Tile::new(kind); 4])
+            .collect();
+        for melds in [vec![], vec![white()]] {
+            let mut discards = 0;
+            while discards < 40 {
+                wall.shuffle(&mut rng);
+                let (mut state, _) = holding("1z");
+                state.my_hand = wall[..13 - 3 * melds.len()].to_vec();
+                state.my_drawn = Some(wall[13]);
+                state.player_melds[1] = melds.clone();
+                state.all_discards[2] = wall[14..34].to_vec();
+                state.remaining_tiles = 24;
+                discards += assert_discards_are_gone(&state);
+            }
+        }
     }
 
     #[test]
