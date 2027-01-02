@@ -199,7 +199,20 @@ pub fn calculate_score(
     if status.is_nagashi_mangan || !analyzer.shanten.has_won() {
         return calculate_score_for_decomposition(analyzer, hand, status, settings);
     }
+    calculate_complete_hand_score(hand, status, settings)
+}
 
+/// [`calculate_score`] of a hand complete with its drawn or called tile, for
+/// callers that score many such hands. It needs no [`HandAnalyzer`], whose
+/// search for the shanten number takes longer than the scoring.
+///
+/// Returns `None` when the hand is not complete, or has no yaku. Nagashi
+/// Mangan is not considered.
+pub fn calculate_complete_hand_score(
+    hand: &Hand,
+    status: &Status,
+    settings: &Settings,
+) -> Result<Option<ScoreResult>> {
     let variants = HandAnalyzer::winning_variants(hand)?;
     if variants.is_empty() {
         // The fast shanten search must not turn a rearrangement of fixed meld
@@ -610,6 +623,35 @@ mod tests {
         assert_eq!(result.han, 2);
         assert_eq!(result.fu, 30);
         assert_eq!(result.non_dealer_ron, 2000);
+    }
+
+    #[test]
+    fn test_a_complete_hand_scores_the_same_without_an_analyzer() {
+        let settings = Settings::new();
+        let mut status = Status::new();
+        status.seat_wind = Wind::South;
+        status.round_wind = Wind::East;
+        // Pinfu, seven pairs or double twin sequences, Thirteen Orphans, no
+        // yaku by ron, and a hand one step from complete.
+        for (hand, complete, yaku) in [
+            ("123456m234p6799s 5s", true, true),
+            ("223344m556677p8s 8s", true, true),
+            ("19m19p19s1234567z 1m", true, true),
+            ("123m456678p1399s 2s", true, false),
+            ("123456m234p6799s 1s", false, false),
+        ] {
+            let hand = Hand::from(hand);
+            for riichi in [true, false] {
+                status.has_claimed_riichi = riichi;
+                let score = calculate_complete_hand_score(&hand, &status, &settings).unwrap();
+                assert_eq!(score.is_some(), complete && (yaku || riichi), "{hand:?}");
+                if complete {
+                    let analyzer = HandAnalyzer::new(&hand).unwrap();
+                    let expected = calculate_score(&analyzer, &hand, &status, &settings).unwrap();
+                    assert_eq!(score, expected, "{hand:?}");
+                }
+            }
+        }
     }
 
     #[test]

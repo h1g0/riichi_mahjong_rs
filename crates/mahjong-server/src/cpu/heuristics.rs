@@ -8,12 +8,13 @@
 
 use mahjong_core::hand::Hand;
 use mahjong_core::hand_info::hand_analyzer::{
-    HandAnalyzer, ShantenNumber, calc_shanten_number, calc_shanten_number_by_form,
+    ShantenNumber, calc_shanten_number, calc_shanten_number_by_form,
 };
 use mahjong_core::hand_info::meld::{Meld, MeldFrom, MeldType};
 use mahjong_core::hand_info::status::Status;
 use mahjong_core::scoring::score::{
-    ScoreRank, calculate_base_points, calculate_score, determine_rank_with_rules, round_up_to_100,
+    ScoreRank, calculate_base_points, calculate_complete_hand_score, determine_rank_with_rules,
+    round_up_to_100,
 };
 use mahjong_core::settings::Settings;
 use mahjong_core::tile::{Tile, TileType, Wind, dora_indicator_to_dora_in};
@@ -3522,10 +3523,6 @@ fn estimate_win(
 ) -> Option<WinEstimate> {
     let win_tile = Tile::new(wait);
     let hand = Hand::new_with_melds(remaining.to_vec(), melds.to_vec(), Some(win_tile));
-    let analyzer = HandAnalyzer::new(&hand).ok()?;
-    if !analyzer.shanten.has_won() {
-        return None;
-    }
 
     let mut status = Status::new();
     status.is_self_drawn = self_drawn;
@@ -3549,7 +3546,7 @@ fn estimate_win(
         counted_yakuman: state.counted_yakuman,
         ..Settings::new()
     };
-    let result = calculate_score(&analyzer, &hand, &status, &settings)
+    let result = calculate_complete_hand_score(&hand, &status, &settings)
         .ok()
         .flatten()?;
 

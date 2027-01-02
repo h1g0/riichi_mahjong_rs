@@ -752,9 +752,13 @@ fn combine_splits(a: &SplitTable, b: &SplitTable) -> SplitTable {
     let mut combined = NO_SPLIT;
     for (heads_a, heads_b) in [(0, 0), (0, 1), (1, 0)] {
         for groups_a in 0..=MAX_GROUPS {
+            let x = a[heads_a][groups_a];
+            if x < 0 {
+                continue;
+            }
             for groups_b in 0..=MAX_GROUPS - groups_a {
-                let (x, y) = (a[heads_a][groups_a], b[heads_b][groups_b]);
-                if x >= 0 && y >= 0 {
+                let y = b[heads_b][groups_b];
+                if y >= 0 {
                     let best = &mut combined[heads_a + heads_b][groups_a + groups_b];
                     *best = (*best).max(x + y);
                 }

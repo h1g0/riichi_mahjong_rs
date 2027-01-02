@@ -305,8 +305,15 @@ impl<'a> Lookahead<'a> {
     /// The kinds that advance a hand of the tiles `counts`, of a tenpai its
     /// waits, whether or not a copy is left.
     fn useful(&self, counts: &mut TileSummarize, shanten: i32) -> Vec<usize> {
+        // A tile apart from all others makes no block, so it advances only
+        // Seven Pairs short of kinds, or Thirteen Orphans.
+        let held = || (0..34).filter(|&kind| counts[kind] > 0);
+        let orphans = held().filter(|&kind| Tile::new(kind as TileType).is_1_9_honour());
+        let apart =
+            self.melds.is_empty() && (held().count() < 7 || orphans.count() as i32 + shanten >= 12);
+        let near = near_held(counts);
         let mut useful = Vec::new();
-        for kind in 0..34 {
+        for kind in (0..34).filter(|&kind| apart || near[kind]) {
             counts[kind] += 1;
             if self.shanten(counts) < shanten {
                 useful.push(kind);
@@ -423,6 +430,21 @@ pub(crate) fn expected_points_after_call(
         .flatten()
         .filter_map(|hand| lookahead.expected(hand).last().copied())
         .fold(0.0, f64::max)
+}
+
+/// The kinds that `counts` holds, or that lie within two ranks of one.
+fn near_held(counts: &TileSummarize) -> [bool; 34] {
+    let mut near = [false; 34];
+    for kind in (0..34).filter(|&kind| counts[kind] > 0) {
+        let (first, last) = if kind < 27 {
+            let suit = kind - kind % 9;
+            (suit.max(kind.saturating_sub(2)), (suit + 8).min(kind + 2))
+        } else {
+            (kind, kind)
+        };
+        near[first..=last].fill(true);
+    }
+    near
 }
 
 /// The higher of the two at every index.
@@ -626,6 +648,59 @@ mod tests {
         let tenpai = tenpai(8.0, 2700.0, 2000.0);
         let expected = over_turns(&[(16.0 / UNSEEN, &|turns| tenpai[turns])], 10);
         assert_near(expected_points(&state, 1), expected[10]);
+    }
+
+    #[test]
+    fn tiles_apart_from_the_hand_are_left_out_only_where_useless() {
+        use rand::seq::{IndexedRandom, SliceRandom};
+        use rand::{SeedableRng, rngs::StdRng};
+        let mut rng = StdRng::seed_from_u64(479);
+        let kinds = |wanted: fn(usize) -> bool| (0..34).filter(|&kind| wanted(kind)).collect();
+        let any: Vec<usize> = kinds(|_| true);
+        let orphans = kinds(|kind| Tile::new(kind as TileType).is_1_9_honour() || kind % 9 == 4);
+        let no_neighbours = kinds(|kind| kind >= 27 || kind % 9 % 4 == 0);
+        // The last for pairs of few kinds.
+        for (mut kinds, few) in [(any, false), (orphans, false), (no_neighbours, true)] {
+            for _ in 0..300 {
+                kinds.shuffle(&mut rng);
+                let kinds = if few { &kinds[..6] } else { &kinds[..] };
+                let mut wall: Vec<usize> = kinds.iter().flat_map(|&kind| [kind; 4]).collect();
+                wall.shuffle(&mut rng);
+                for melds in [vec![], vec![white()]] {
+                    let mut counts = [0; 34];
+                    for &kind in &wall[..13 - melds.len() * 3] {
+                        counts[kind] += 1;
+                    }
+                    // Also once close to complete.
+                    loop {
+                        let state = CpuGameState::new();
+                        let lookahead = Lookahead::holding(&state, counts, melds.clone(), 1);
+                        let shanten = lookahead.shanten(&counts);
+                        let useful: Vec<usize> = (0..34)
+                            .filter(|&kind| {
+                                let mut counts = counts;
+                                counts[kind] += 1;
+                                lookahead.shanten(&counts) < shanten
+                            })
+                            .collect();
+                        assert_eq!(lookahead.useful(&mut counts, shanten), useful, "{counts:?}");
+                        if shanten == 0 {
+                            break;
+                        }
+                        let drawn = *useful.choose(&mut rng).expect("a useful kind");
+                        counts[drawn] += 1;
+                        let discard = (0..34).find(|&kind| {
+                            counts[kind] > 0 && {
+                                let mut counts = counts;
+                                counts[kind] -= 1;
+                                lookahead.shanten(&counts) < shanten
+                            }
+                        });
+                        counts[discard.expect("a useless tile")] -= 1;
+                    }
+                }
+            }
+        }
     }
 
     #[test]
