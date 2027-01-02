@@ -4219,3 +4219,56 @@ fn test_new_with_rules_carries_the_score_tier_rules() {
     assert!(!cpu.state.kiriage_mangan);
     assert!(!cpu.state.counted_yakuman);
 }
+
+/// What South, a strong CPU, discards of `hand` and `drawn` when West, or East
+/// and West, are in riichi.
+fn discard_against_riichis(
+    hand: &str,
+    drawn: u32,
+    remaining_tiles: usize,
+    riichis: &[(usize, &str)],
+    scores: [i32; 4],
+) -> u32 {
+    let of = |tiles: &str| Hand::from(tiles).tiles().to_vec();
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let mut client = CpuClient::new(strong);
+    client.handle_event(&game_started_event(Wind::South, of(hand)));
+    client.state.scores = scores;
+    client.state.dora_indicators = types(&[Tile::Z1]);
+    client.state.riichi_sticks = riichis.len();
+    for &(player, river) in riichis {
+        client.state.all_discards[player] = of(river);
+        client.state.player_riichi[player] = true;
+    }
+    let action = client.handle_event(&late_draw_event(drawn, remaining_tiles, true));
+    thrown_tile(&action, drawn).expect("a discard")
+}
+
+#[test]
+fn test_a_tenpai_that_passed_on_its_riichi_is_worth_its_damaten() {
+    // PR #480 review. 234m 68m 456p 22s 456s waits on the 7m alone. The 5p
+    // keeps it, but without a riichi the hand wins too little for that risk.
+    let river = "23m4p346s1234z";
+    let discard = discard_against_riichis(
+        "23468m456p22456s",
+        Tile::P5,
+        36,
+        &[(0, river), (2, river)],
+        [40000, 25000, 30000, 3000],
+    );
+    assert_eq!(discard, Tile::P4);
+}
+
+#[test]
+fn test_points_at_risk_leave_the_last_discard_of_the_wall_alone() {
+    // PR #480 review. One step from tenpai, the hand accepts 16 tiles without
+    // White, but none will come. 1m is genbutsu.
+    let discard = discard_against_riichis(
+        "123456m2388p45s5z",
+        Tile::Z6,
+        0,
+        &[(2, "1m134z")],
+        [30000, 25000, 24000, 20000],
+    );
+    assert_eq!(discard, Tile::M1);
+}

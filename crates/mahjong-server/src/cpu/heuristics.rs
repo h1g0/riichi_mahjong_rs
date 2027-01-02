@@ -1235,16 +1235,17 @@ pub(crate) fn worthiest_discard(
         return chosen;
     }
 
-    // With too few turns left to win, what a hand one step from tenpai accepts,
-    // drawn or called, still makes the tenpai that an exhaustive draw pays for.
-    // With more, a hand that expects nothing cannot win, and what it accepts is
-    // no use. Whether to break a tenpai with no turn left is for
-    // `last_discard_safety_bonus` to say.
+    // Without another draw of our own, a tenpai is worth only the payment for
+    // it, and anything short of one next to nothing: the last discard is for
+    // `last_discard_safety_bonus` to choose.
     let turns = state.remaining_tiles / state.player_count();
-    let too_late_to_win = turns <= usize::from(nearest == 1);
-    if nearest == 0 && too_late_to_win {
+    if turns == 0 {
         return chosen;
     }
+    // On the turn before, what a hand one step from tenpai accepts, drawn or
+    // called, still makes the tenpai that an exhaustive draw pays for. Earlier,
+    // a hand that expects nothing cannot win, and what it accepts is no use.
+    let too_late_to_win = nearest == 1 && turns == 1;
 
     let caution = ctx.config.params.retreat_threshold / BALANCED_RETREAT_THRESHOLD;
     let leading = if state.is_top() { LEADER_DEAL_IN } else { 1.0 };

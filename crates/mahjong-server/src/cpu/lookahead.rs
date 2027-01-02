@@ -73,8 +73,11 @@ impl<'a> Lookahead<'a> {
         melds: Vec<Meld>,
         steps: usize,
     ) -> Self {
-        // The riichi needs a draw after it, and 1,000 points.
-        let riichi = if melds.iter().all(|meld| meld.from == MeldFrom::Myself)
+        // A tenpai now has passed on its riichi, or the turn would have gone
+        // to declaring it, and the same choice awaits it on the next. Later,
+        // the riichi needs a draw after it, and 1,000 points.
+        let riichi = if steps > 0
+            && melds.iter().all(|meld| meld.from == MeldFrom::Myself)
             && state.my_score() >= 1000
             && state.remaining_tiles >= (steps + 1) * state.player_count()
         {
@@ -753,17 +756,17 @@ mod tests {
 
     #[test]
     fn a_tenpai_expects_its_wins_over_the_draws_left() {
-        // Riichi and Pinfu on 1p and 4p: 2,000, and 700 and 1,300 with the
-        // Fully Concealed Hand of a draw.
+        // Pinfu on 1p and 4p: 1,000, and 400 and 700 with the Fully Concealed
+        // Hand of a draw. The hand has passed on its riichi (PR #480 review).
         let (mut state, _) = holding("123456m23p678s99s");
-        let points = tenpai(8.0, 2700.0, 2000.0);
+        let points = tenpai(8.0, 1500.0, 1000.0);
         assert_near(expected_points(&state, 0), points[10]);
         state.remaining_tiles = 23;
         assert_near(expected_points(&state, 0), points[5]);
 
         // Furiten, only our own draws win.
         state.all_discards[1] = vec![Tile::new(Tile::P1)];
-        let furiten = over_turns(&[(7.0 / (UNSEEN - 1.0), &|_| 2700.0)], 5);
+        let furiten = over_turns(&[(7.0 / (UNSEEN - 1.0), &|_| 1500.0)], 5);
         assert_near(expected_points(&state, 0), furiten[5]);
     }
 
