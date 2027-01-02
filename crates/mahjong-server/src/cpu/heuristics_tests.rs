@@ -137,6 +137,7 @@ fn test_looking_ahead_and_deal_in_rates_are_for_strong_only() {
         HeuristicGroup::WorthwhilePon,
         HeuristicGroup::RiskyPush,
         HeuristicGroup::WorthwhilePush,
+        HeuristicGroup::PointsAtRisk,
         HeuristicGroup::DealInRates,
     ] {
         assert_eq!(group.tier(), HeuristicTier::Advanced, "{group:?}");
@@ -5996,6 +5997,159 @@ fn test_a_push_must_pay_for_its_risk_over_the_safest_tile() {
         // The rough safeties are no chances of dealing in.
         assert!(!folds(&rough, 1.1 * fair, 0.0), "{steps}");
     }
+}
+
+/// 68m 1223p 7789p 45s and a Green pair against a riichi: one step from tenpai
+/// without the 2p, two without the 1p.
+fn one_step_against_riichi() -> CpuGameState {
+    let mut state = riichi_state(
+        &[
+            Tile::M6,
+            Tile::M8,
+            Tile::P1,
+            Tile::P2,
+            Tile::P3,
+            Tile::P7,
+            Tile::P7,
+            Tile::P8,
+            Tile::P9,
+            Tile::S4,
+            Tile::S5,
+            Tile::Z6,
+            Tile::Z6,
+        ],
+        Tile::P2,
+    );
+    state.my_seat_wind = Wind::South;
+    state.scores = [30000, 25000, 25000, 20000];
+    state.player_riichi[2] = true;
+    state
+}
+
+/// What [`worthiest_discard`] plays in place of `chosen` when the tiles in
+/// `rates` deal in that often, and all others half the time.
+fn worthiest(
+    state: &CpuGameState,
+    config: &CpuConfig,
+    chosen: u32,
+    rates: &[(u32, f64)],
+) -> Option<u32> {
+    let mut candidates = evaluate_discards(state, config);
+    for c in &mut candidates {
+        let rate = rates.iter().find(|(tile, _)| *tile == c.tile.get());
+        c.safety = 1.0 - rate.map_or(0.5, |(_, rate)| *rate) * defense::RISK_PER_RATE;
+    }
+    let chosen = candidates.iter().position(|c| c.tile.get() == chosen);
+    let chosen = chosen.expect("a candidate");
+    let worthiest = worthiest_discard(&attack_ctx(state, config), &candidates, chosen);
+    (worthiest != chosen).then(|| candidates[worthiest].tile.get())
+}
+
+/// The chance of dealing in, in thousandths, from which the hand goes a step
+/// back with a safe 1p instead of pushing the 2p.
+fn step_back_rate(state: &CpuGameState, config: &CpuConfig) -> Option<u32> {
+    let steps_back = |rate: u32| {
+        let rates = [(Tile::P2, f64::from(rate) / 1000.0), (Tile::P1, 0.0)];
+        worthiest(state, config, Tile::P2, &rates) == Some(Tile::P1)
+    };
+    let (mut pushed, mut stepped) = (0, 500);
+    if steps_back(pushed) || !steps_back(stepped) {
+        return None;
+    }
+    while stepped - pushed > 1 {
+        let rate = (pushed + stepped) / 2;
+        if steps_back(rate) {
+            stepped = rate;
+        } else {
+            pushed = rate;
+        }
+    }
+    Some(stepped)
+}
+
+#[test]
+fn test_points_at_risk_decide_between_a_push_and_a_step_back() {
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let state = one_step_against_riichi();
+    let back = step_back_rate(&state, &strong).expect("a rate to step back at");
+    assert!((20..200).contains(&back), "{back}");
+
+    // A hand about to step back pushes on when that is cheap: the margin is for
+    // the discard that the score chose.
+    let forward = |rate: u32| {
+        let rates = [(Tile::P2, f64::from(rate) / 1000.0), (Tile::P1, 0.0)];
+        worthiest(&state, &strong, Tile::P1, &rates)
+    };
+    assert_eq!(forward(0), Some(Tile::P2));
+    assert_eq!(forward(back), None);
+
+    // Only Strong weighs them, only against a riichi, and only with chances of
+    // dealing in to go by.
+    let normal = CpuConfig::new(CpuLevel::Normal, CpuPersonality::Balanced);
+    assert_eq!(step_back_rate(&state, &normal), None);
+    for group in [HeuristicGroup::PointsAtRisk, HeuristicGroup::DealInRates] {
+        let without = strong.clone().without_group(group);
+        assert_eq!(step_back_rate(&state, &without), None, "{group:?}");
+    }
+    let mut quiet = state.clone();
+    quiet.player_riichi[2] = false;
+    assert_eq!(step_back_rate(&quiet, &strong), None);
+}
+
+#[test]
+fn test_points_at_risk_follow_the_personality_and_the_place() {
+    let rate = |state: &CpuGameState, personality| {
+        let config = CpuConfig::new(CpuLevel::Strong, personality);
+        step_back_rate(state, &config)
+    };
+    let even = one_step_against_riichi();
+    let balanced = rate(&even, CpuPersonality::Balanced).unwrap();
+    assert!(rate(&even, CpuPersonality::Defensive).unwrap() < balanced);
+    assert!(rate(&even, CpuPersonality::Speedy).unwrap() > balanced);
+
+    // South here: the leader has a place to lose, the last places to gain.
+    let mut leader = even.clone();
+    leader.scores = [25000, 30000, 25000, 20000];
+    assert!(rate(&leader, CpuPersonality::Balanced).unwrap() < balanced);
+    let mut last = even.clone();
+    last.scores = [30000, 20000, 25000, 25000];
+    assert!(rate(&last, CpuPersonality::Balanced).unwrap() > balanced);
+
+    // Alone in last place in the final hand, there is nothing to lose.
+    last.total_rounds = 8;
+    last.round_number = 7;
+    assert_eq!(rate(&last, CpuPersonality::Balanced), None);
+}
+
+#[test]
+fn test_points_at_risk_leave_the_last_turn_of_a_tenpai_alone() {
+    // 234m 456p 678p 46s and a 9p pair, waiting on the 5s. 4m is as useless.
+    let mut state = riichi_state(
+        &[
+            Tile::M2,
+            Tile::M3,
+            Tile::M4,
+            Tile::P4,
+            Tile::P5,
+            Tile::P6,
+            Tile::P6,
+            Tile::P7,
+            Tile::P8,
+            Tile::S4,
+            Tile::S6,
+            Tile::P9,
+            Tile::P9,
+        ],
+        Tile::M4,
+    );
+    state.scores = [25000; 4];
+    state.player_riichi[2] = true;
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let rates = [(Tile::M4, 0.4), (Tile::S6, 0.0)];
+    assert_eq!(worthiest(&state, &strong, Tile::M4, &rates), Some(Tile::S6));
+    // With no draw left, the last discard weighs the payment for a tenpai.
+    state.remaining_tiles = 3;
+    assert_eq!(worthiest(&state, &strong, Tile::M4, &rates), None);
 }
 
 #[test]

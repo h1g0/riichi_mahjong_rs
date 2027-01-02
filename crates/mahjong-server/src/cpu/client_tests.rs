@@ -1118,7 +1118,8 @@ fn test_strong_keeps_a_cheap_tenpai_against_one_riichi() {
         let action = client.handle_event(&late_draw_event(Tile::P5, 28, false));
         matches!(action, Some(ClientAction::Discard { tile: None }))
     };
-    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .without_group(HeuristicGroup::PointsAtRisk);
     let without = strong
         .clone()
         .without_group(HeuristicGroup::CheapTenpaiPush);
@@ -2941,7 +2942,9 @@ fn test_push_safety_never_breaks_a_tenpai() {
     // safety far below 0.0 by deal-in rates. The push still keeps the live
     // 1-4p tenpai instead of throwing genbutsu 1m.
     for level in [CpuLevel::Normal, CpuLevel::Strong] {
-        let mut client = CpuClient::new(CpuConfig::new(level, CpuPersonality::Balanced));
+        let config = CpuConfig::new(level, CpuPersonality::Balanced)
+            .without_group(HeuristicGroup::PointsAtRisk);
+        let mut client = CpuClient::new(config);
         client.handle_event(&game_started_event(
             Wind::South,
             types(&[
@@ -3495,7 +3498,8 @@ fn test_no_dangerous_push_for_a_narrow_shape() {
         [Tile::M9, Tile::S1].contains(&discard_with_5p(client))
     };
     let even = [25000; 4];
-    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .without_group(HeuristicGroup::PointsAtRisk);
     assert!(folds(&config, Wind::West, even));
     let without = config.clone().without_group(HeuristicGroup::RiskyPush);
     assert!(!folds(&without, Wind::West, even));
@@ -3662,7 +3666,8 @@ fn test_a_push_is_weighed_against_the_safest_tile_even_if_that_is_dangerous() {
 fn test_a_fold_short_of_tenpai_prefers_genbutsu_to_suji() {
     // Without value the hand folds (#411). 3m is a suji of 6m: it keeps the
     // hand a step from tenpai, but only 9m and 1s are certain to be safe.
-    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .without_group(HeuristicGroup::PointsAtRisk);
     let discard = |config: &CpuConfig| {
         discard_with_5p(narrow_against_riichi(config, Wind::West, false, Tile::M6))
     };
@@ -4213,4 +4218,57 @@ fn test_new_with_rules_carries_the_score_tier_rules() {
     let cpu = CpuClient::new_with_rules(config, &rules, 0);
     assert!(!cpu.state.kiriage_mangan);
     assert!(!cpu.state.counted_yakuman);
+}
+
+/// What South, a strong CPU, discards of `hand` and `drawn` when West, or East
+/// and West, are in riichi.
+fn discard_against_riichis(
+    hand: &str,
+    drawn: u32,
+    remaining_tiles: usize,
+    riichis: &[(usize, &str)],
+    scores: [i32; 4],
+) -> u32 {
+    let of = |tiles: &str| Hand::from(tiles).tiles().to_vec();
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let mut client = CpuClient::new(strong);
+    client.handle_event(&game_started_event(Wind::South, of(hand)));
+    client.state.scores = scores;
+    client.state.dora_indicators = types(&[Tile::Z1]);
+    client.state.riichi_sticks = riichis.len();
+    for &(player, river) in riichis {
+        client.state.all_discards[player] = of(river);
+        client.state.player_riichi[player] = true;
+    }
+    let action = client.handle_event(&late_draw_event(drawn, remaining_tiles, true));
+    thrown_tile(&action, drawn).expect("a discard")
+}
+
+#[test]
+fn test_a_tenpai_that_passed_on_its_riichi_is_worth_its_damaten() {
+    // PR #480 review. 234m 68m 456p 22s 456s waits on the 7m alone. The 5p
+    // keeps it, but without a riichi the hand wins too little for that risk.
+    let river = "23m4p346s1234z";
+    let discard = discard_against_riichis(
+        "23468m456p22456s",
+        Tile::P5,
+        36,
+        &[(0, river), (2, river)],
+        [40000, 25000, 30000, 3000],
+    );
+    assert_eq!(discard, Tile::P4);
+}
+
+#[test]
+fn test_points_at_risk_leave_the_last_discard_of_the_wall_alone() {
+    // PR #480 review. One step from tenpai, the hand accepts 16 tiles without
+    // White, but none will come. 1m is genbutsu.
+    let discard = discard_against_riichis(
+        "123456m2388p45s5z",
+        Tile::Z6,
+        0,
+        &[(2, "1m134z")],
+        [30000, 25000, 24000, 20000],
+    );
+    assert_eq!(discard, Tile::M1);
 }
