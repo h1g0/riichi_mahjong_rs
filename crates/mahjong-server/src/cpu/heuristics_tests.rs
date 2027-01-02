@@ -132,6 +132,7 @@ fn test_looking_ahead_and_deal_in_rates_are_for_strong_only() {
     for group in [
         HeuristicGroup::SecondAcceptance,
         HeuristicGroup::PointsAhead,
+        HeuristicGroup::ShapeUpgrades,
         HeuristicGroup::WorthwhileCall,
         HeuristicGroup::WorthwhilePon,
         HeuristicGroup::RiskyPush,
@@ -5111,7 +5112,10 @@ fn test_dora_acceptance_keeps_the_shape_that_draws_dora() {
     // reverse. Without the group the tie goes to the first tile in hand
     // order, whatever the dora.
     let default = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
-    let without = default.clone().without_group(HeuristicGroup::PointsAhead);
+    let without = default
+        .clone()
+        .without_group(HeuristicGroup::PointsAhead)
+        .without_group(HeuristicGroup::ShapeUpgrades);
     let config = without.clone().with_group(HeuristicGroup::DoraAcceptance);
     let mut reordered = TWO_SIDED_CHOICE;
     reordered[..4].copy_from_slice(&[Tile::M6, Tile::M7, Tile::M3, Tile::M4]);
@@ -5783,7 +5787,8 @@ fn test_points_ahead_keep_the_draw_that_completes_a_yaku() {
     );
     state.scores = [25000; 4];
     state.dora_indicators = vec![Tile::new(Tile::Z3)];
-    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .without_group(HeuristicGroup::ShapeUpgrades);
     let ctx = attack_ctx(&state, &config);
     let candidates = evaluate_discards(&state, &config);
     let find = |tile: u32| {
@@ -5816,6 +5821,111 @@ fn test_points_ahead_keep_the_draw_that_completes_a_yaku() {
         let candidates = evaluate_discards(&state, &config);
         let discard = select_best_discard(&candidates, &config, true, &state);
         assert_eq!(discard.map(|t| t.get()), Some(tile), "{remaining_tiles}");
+    }
+}
+
+#[test]
+fn test_one_step_from_tenpai_keeps_the_tile_that_can_better_the_shape() {
+    // 13457m 67p 12567s and a pair of South: neither 1m nor 7m draws anything
+    // useful, but 2m makes a wait on two sides of 12345m, and 6m one on three
+    // of 34567m.
+    let mut state = riichi_state(
+        &[
+            Tile::M7,
+            Tile::M1,
+            Tile::M3,
+            Tile::M4,
+            Tile::M5,
+            Tile::P6,
+            Tile::P7,
+            Tile::S1,
+            Tile::S2,
+            Tile::S5,
+            Tile::S6,
+            Tile::S7,
+            Tile::Z2,
+        ],
+        Tile::Z2,
+    );
+    state.scores = [25000; 4];
+    state.dora_indicators = vec![Tile::new(Tile::Z3)];
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let candidates = evaluate_discards(&state, &config);
+    let of = |tile: u32| {
+        candidates
+            .iter()
+            .position(|c| c.tile.get() == tile)
+            .expect("a candidate")
+    };
+    let (one, seven) = (of(Tile::M1), of(Tile::M7));
+    assert_eq!(
+        candidates[seven].acceptance_count,
+        candidates[one].acceptance_count
+    );
+    let bonuses = shape_upgrade_bonuses(&attack_ctx(&state, &config), &candidates);
+    assert!(bonuses[one] > bonuses[seven]);
+    // A step back gets nothing, nor does the worst of the others.
+    for (c, &bonus) in candidates.iter().zip(&bonuses) {
+        assert!(bonus == 0.0 || (bonus > 0.0 && c.shanten.as_i32() == 1));
+    }
+
+    let discard = |config: &CpuConfig| {
+        select_best_discard(&candidates, config, true, &state).map(|tile| tile.get())
+    };
+    assert_eq!(discard(&config), Some(Tile::M1));
+    // Without the group the tie goes to the first tile in hand order.
+    let without = config.without_group(HeuristicGroup::ShapeUpgrades);
+    assert_eq!(discard(&without), Some(Tile::M7));
+}
+
+#[test]
+fn test_shape_upgrades_are_for_quiet_attacking_hands_one_step_from_tenpai() {
+    let none = |bonuses: Vec<f64>| bonuses.iter().all(|&bonus| bonus == 0.0);
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let bonuses = |state: &CpuGameState, attacking: bool| {
+        let ctx = DiscardContext {
+            state,
+            config: &config,
+            attacking,
+        };
+        shape_upgrade_bonuses(&ctx, &evaluate_discards(state, &config))
+    };
+    let one_step = [
+        Tile::M1,
+        Tile::M2,
+        Tile::M3,
+        Tile::M4,
+        Tile::M5,
+        Tile::M6,
+        Tile::P2,
+        Tile::P3,
+        Tile::S6,
+        Tile::S7,
+        Tile::S9,
+        Tile::S9,
+        Tile::M7,
+    ];
+    let mut state = riichi_state(&one_step, Tile::Z1);
+    state.scores = [25000; 4];
+    assert!(!none(bonuses(&state, true)));
+    assert!(none(bonuses(&state, false)));
+
+    // With 4 tiles left, no one discards after our next draw.
+    state.remaining_tiles = 4;
+    assert!(none(bonuses(&state, true)));
+    state.remaining_tiles = 40;
+    state.player_riichi[2] = true;
+    assert!(none(bonuses(&state, true)));
+
+    // Tenpai, and two steps from it.
+    let mut tenpai = one_step;
+    tenpai[12] = Tile::S8;
+    let mut two_steps = one_step;
+    two_steps[5] = Tile::Z2;
+    for hand in [tenpai, two_steps] {
+        let mut state = riichi_state(&hand, Tile::Z1);
+        state.scores = [25000; 4];
+        assert!(none(bonuses(&state, true)), "{hand:?}");
     }
 }
 
