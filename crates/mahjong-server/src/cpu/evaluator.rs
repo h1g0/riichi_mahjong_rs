@@ -262,7 +262,8 @@ pub(crate) fn get_yakuhai_types(seat_wind: Wind, round_wind: Wind) -> Vec<TileTy
 
 /// Picks the best discard among the candidates: while `attacking`, the one
 /// for the hand, unless it risks too much ([`heuristics::is_risky_push`] and
-/// [`heuristics::is_losing_push`]).
+/// [`heuristics::is_losing_push`]). Against a riichi, another worth clearly more
+/// points takes its place ([`heuristics::worthiest_discard`]).
 pub fn select_best_discard(
     candidates: &[DiscardCandidate],
     config: &CpuConfig,
@@ -331,7 +332,8 @@ pub fn select_best_discard(
         }
     }
 
-    Some(candidates[scored[0].0].tile)
+    let worthiest = heuristics::worthiest_discard(&ctx, candidates, scored[0].0);
+    Some(candidates[worthiest].tile)
 }
 
 #[cfg(test)]

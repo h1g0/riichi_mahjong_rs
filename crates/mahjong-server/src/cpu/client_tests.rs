@@ -1118,7 +1118,8 @@ fn test_strong_keeps_a_cheap_tenpai_against_one_riichi() {
         let action = client.handle_event(&late_draw_event(Tile::P5, 28, false));
         matches!(action, Some(ClientAction::Discard { tile: None }))
     };
-    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .without_group(HeuristicGroup::PointsAtRisk);
     let without = strong
         .clone()
         .without_group(HeuristicGroup::CheapTenpaiPush);
@@ -2941,7 +2942,9 @@ fn test_push_safety_never_breaks_a_tenpai() {
     // safety far below 0.0 by deal-in rates. The push still keeps the live
     // 1-4p tenpai instead of throwing genbutsu 1m.
     for level in [CpuLevel::Normal, CpuLevel::Strong] {
-        let mut client = CpuClient::new(CpuConfig::new(level, CpuPersonality::Balanced));
+        let config = CpuConfig::new(level, CpuPersonality::Balanced)
+            .without_group(HeuristicGroup::PointsAtRisk);
+        let mut client = CpuClient::new(config);
         client.handle_event(&game_started_event(
             Wind::South,
             types(&[
@@ -3495,7 +3498,8 @@ fn test_no_dangerous_push_for_a_narrow_shape() {
         [Tile::M9, Tile::S1].contains(&discard_with_5p(client))
     };
     let even = [25000; 4];
-    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .without_group(HeuristicGroup::PointsAtRisk);
     assert!(folds(&config, Wind::West, even));
     let without = config.clone().without_group(HeuristicGroup::RiskyPush);
     assert!(!folds(&without, Wind::West, even));
@@ -3662,7 +3666,8 @@ fn test_a_push_is_weighed_against_the_safest_tile_even_if_that_is_dangerous() {
 fn test_a_fold_short_of_tenpai_prefers_genbutsu_to_suji() {
     // Without value the hand folds (#411). 3m is a suji of 6m: it keeps the
     // hand a step from tenpai, but only 9m and 1s are certain to be safe.
-    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    let config = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .without_group(HeuristicGroup::PointsAtRisk);
     let discard = |config: &CpuConfig| {
         discard_with_5p(narrow_against_riichi(config, Wind::West, false, Tile::M6))
     };

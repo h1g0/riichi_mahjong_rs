@@ -473,14 +473,27 @@ pub(crate) fn expected_points_after_discard(
     hand: Vec<Tile>,
     steps: usize,
 ) -> f64 {
-    let expected = Lookahead::new(state, steps).expected(hand);
-    expected.last().copied().unwrap_or(0.0)
+    let expected = expected_points_after_discards(state, [hand], steps);
+    expected.first().copied().unwrap_or(0.0)
 }
 
-/// The points to expect after each discard of this turn that leaves one of
-/// `hands`, `steps` draws from tenpai, when a draw may also better the shape
-/// (see [`Lookahead::expected_upgrading`]). The discards lead to the same
-/// hands, so rating them together saves most of the work.
+/// The same after each discard of this turn that leaves one of `hands`. The
+/// discards lead to the same hands, so rating them together saves most of the
+/// work.
+pub(crate) fn expected_points_after_discards(
+    state: &CpuGameState,
+    hands: impl IntoIterator<Item = Vec<Tile>>,
+    steps: usize,
+) -> Vec<f64> {
+    let mut lookahead = Lookahead::new(state, steps);
+    hands
+        .into_iter()
+        .map(|hand| lookahead.expected(hand).last().copied().unwrap_or(0.0))
+        .collect()
+}
+
+/// The same when a draw may also better the shape (see
+/// [`Lookahead::expected_upgrading`]).
 pub(crate) fn expected_points_upgrading(
     state: &CpuGameState,
     hands: impl IntoIterator<Item = Vec<Tile>>,

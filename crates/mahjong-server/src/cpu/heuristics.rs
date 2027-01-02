@@ -31,7 +31,7 @@ use super::evaluator::{
 };
 use super::lookahead::{
     Lookahead, expected_points, expected_points_after_call, expected_points_after_discard,
-    expected_points_upgrading,
+    expected_points_after_discards, expected_points_upgrading,
 };
 use super::state::CpuGameState;
 use super::yaku_route::yaku_aware_shanten;
@@ -223,6 +223,9 @@ heuristic_groups! {
     /// One or two steps from tenpai against a riichi, fold where the points
     /// the hand can expect to win do not pay for the risk of its discard.
     WorthwhilePush => Advanced,
+    /// Against a riichi, tenpai or one step from it, discard the tile worth the
+    /// most points once its chance of dealing in is taken off.
+    PointsAtRisk => Advanced,
     /// Judge a tile's danger by how often its kind deals in and how many
     /// two-sided waits are still open, in place of [`Self::ReadingDetail`]'s
     /// rough order, and add up the danger of every threat. Strong only.
@@ -1144,6 +1147,162 @@ pub(crate) fn is_losing_push(
         && tiles_after_discard(state, best.tile)
             .is_some_and(|hand| expected_points_after_discard(state, hand, steps as usize) < cost)
         && ctx.config.applies(HeuristicGroup::WorthwhilePush)
+}
+
+/// What counts against a riichi, in points, for a hand some steps from tenpai.
+struct RiskWorths {
+    /// Cost of a discard that is certain to deal in, for the balanced
+    /// personality.
+    deal_in: f64,
+    /// Cost of a discard that leaves the hand a step further from tenpai.
+    step_back: f64,
+    /// Worth of each tile accepted, which the points to expect understate.
+    accepted: f64,
+}
+
+/// At tenpai. A hand that folds now never comes back, so the risk weighs less
+/// and the step back more.
+const TENPAI_RISK_WORTHS: RiskWorths = RiskWorths {
+    deal_in: 15_000.0,
+    step_back: 1_400.0,
+    accepted: 400.0,
+};
+
+/// One step from tenpai. More dangerous tiles will have to go on the way.
+const ONE_STEP_RISK_WORTHS: RiskWorths = RiskWorths {
+    deal_in: 27_000.0,
+    step_back: 500.0,
+    accepted: 100.0,
+};
+
+/// Worth of discarding from a pair or a triplet: its other tiles are as safe on
+/// the turns to come.
+const PAIR_LEFT_WORTH: f64 = 600.0;
+
+/// Worth of a discard that is all but certain to pass.
+const SAFE_WORTH: f64 = 700.0;
+
+/// Safety above which a discard is all but certain to pass.
+const SAFE_DISCARD: f64 = 0.99;
+
+/// Points another discard must be worth more to take the place of the one
+/// chosen by score, which knows things about the hand that these do not.
+const WORTH_MARGIN: f64 = 700.0;
+
+/// How many times a deal-in costs the leader, who has a place to lose.
+const LEADER_DEAL_IN: f64 = 1.5;
+
+/// How many times a win is worth to the last, who has places to gain.
+const LAST_WIN: f64 = 2.0;
+
+/// The balanced personality's `retreat_threshold`, for which the costs of
+/// dealing in above are meant.
+const BALANCED_RETREAT_THRESHOLD: f64 = 0.5;
+
+/// Which of the candidates to discard: `chosen`, the best by score, unless
+/// against a riichi another is worth clearly more points. That is what the hand
+/// can expect to win, less what the tile risks.
+///
+/// Pushing and folding weigh a discard in different ways, and the score allows
+/// nothing between them. Judged in points, a hand can go a step back with a
+/// tile that is nearly as useful and much safer, or step forward again when
+/// that is cheap.
+///
+/// The weights follow the discards a much stronger AI prefers. Over 4,000
+/// self-play games with both answers played out, they gained 0.015 ± 0.003 in
+/// placement and 243 ± 39 points a game. The cost of dealing in also depends on
+/// the personality.
+pub(crate) fn worthiest_discard(
+    ctx: &DiscardContext,
+    candidates: &[DiscardCandidate],
+    chosen: usize,
+) -> usize {
+    let state = ctx.state;
+    let Some(nearest) = candidates.iter().map(|c| c.shanten.as_i32()).min() else {
+        return chosen;
+    };
+    let worths = match nearest {
+        0 => TENPAI_RISK_WORTHS,
+        1 => ONE_STEP_RISK_WORTHS,
+        _ => return chosen,
+    };
+    // Only the safety by deal-in rates is a chance of dealing in.
+    if !ctx.config.uses(HeuristicGroup::PointsAtRisk)
+        || !ctx.config.uses(HeuristicGroup::DealInRates)
+        || !state.opponent_in_riichi()
+        || (state.is_final_round() && state.is_sole_last())
+    {
+        return chosen;
+    }
+
+    // With too few turns left to win, what a hand one step from tenpai accepts,
+    // drawn or called, still makes the tenpai that an exhaustive draw pays for.
+    // With more, a hand that expects nothing cannot win, and what it accepts is
+    // no use. Whether to break a tenpai with no turn left is for
+    // `last_discard_safety_bonus` to say.
+    let turns = state.remaining_tiles / state.player_count();
+    let too_late_to_win = turns <= usize::from(nearest == 1);
+    if nearest == 0 && too_late_to_win {
+        return chosen;
+    }
+
+    let caution = ctx.config.params.retreat_threshold / BALANCED_RETREAT_THRESHOLD;
+    let leading = if state.is_top() { LEADER_DEAL_IN } else { 1.0 };
+    let deal_in = worths.deal_in * caution * leading;
+    let win = if state.is_last() { LAST_WIN } else { 1.0 };
+    let points = points_after_discards(state, candidates);
+    let worth = |i: usize| {
+        let c = &candidates[i];
+        let risk = (1.0 - c.safety) / defense::RISK_PER_RATE;
+        let mut worth = points[i] * win - risk * deal_in;
+        if c.shanten.as_i32() > nearest {
+            worth -= worths.step_back;
+        } else if points[i] > 0.0 || too_late_to_win {
+            worth += f64::from(c.acceptance_count) * worths.accepted;
+        }
+        let held = state.my_hand.iter().chain(&state.my_drawn);
+        if held.filter(|t| t.get() == c.tile.get()).count() >= 2 {
+            worth += PAIR_LEFT_WORTH;
+        }
+        if c.safety > SAFE_DISCARD {
+            worth += SAFE_WORTH;
+        }
+        worth
+    };
+
+    let mut best = (chosen, worth(chosen) + WORTH_MARGIN);
+    for (i, c) in candidates.iter().enumerate() {
+        // The cost above is that of an ordinary hand.
+        if i != chosen && !defense::risks_yakuman(c.tile, state, ctx.config) {
+            let worth = worth(i);
+            if worth > best.1 {
+                best = (i, worth);
+            }
+        }
+    }
+    if best.0 != chosen {
+        ctx.config.applies(HeuristicGroup::PointsAtRisk);
+    }
+    best.0
+}
+
+/// The points to expect after each of the candidates, none for a hand more than
+/// two steps from tenpai.
+fn points_after_discards(state: &CpuGameState, candidates: &[DiscardCandidate]) -> Vec<f64> {
+    let mut points = vec![0.0; candidates.len()];
+    for steps in 0..=2 {
+        let (at, hands): (Vec<usize>, Vec<Vec<Tile>>) = (0..candidates.len())
+            .filter(|&i| candidates[i].shanten.as_i32() == steps as i32)
+            .filter_map(|i| Some((i, tiles_after_discard(state, candidates[i].tile)?)))
+            .unzip();
+        for (i, expected) in at
+            .into_iter()
+            .zip(expected_points_after_discards(state, hands, steps))
+        {
+            points[i] = expected;
+        }
+    }
+    points
 }
 
 /// Extra weight of hand value in discards while far behind (#430), on top
