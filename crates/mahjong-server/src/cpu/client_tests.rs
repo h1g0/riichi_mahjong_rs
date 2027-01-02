@@ -3570,7 +3570,9 @@ fn discard_against_riichi(
 
 #[test]
 fn test_no_push_that_risks_more_than_the_hand_can_win() {
-    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced);
+    // Without the riichi, the shape upgrades would judge the hand too.
+    let strong = CpuConfig::new(CpuLevel::Strong, CpuPersonality::Balanced)
+        .without_group(HeuristicGroup::ShapeUpgrades);
     let without = strong.clone().without_group(HeuristicGroup::WorthwhilePush);
     for (hand, drawn, push, safe) in [
         (&ONE_STEP_THROWING_2P, Tile::P7, Tile::P2, Tile::P9),

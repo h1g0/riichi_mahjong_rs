@@ -765,7 +765,8 @@ mod tests {
         ];
         let config = SimulationConfig {
             games: 1,
-            base_seed: 1,
+            // A game in which each aim changes some answers.
+            base_seed: 8,
             cpu_configs: std::array::from_fn(|_| base.clone()),
             game_settings: GameSettings::default(),
         };
